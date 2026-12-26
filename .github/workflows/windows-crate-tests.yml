@@ -1,0 +1,39 @@
+# The tests of single crates on Windows, on this branch only. Publishes nothing and needs no secret.
+name: windows crate tests
+on:
+  push:
+    branches: [try/windows-work-test]
+    paths: [.github/workflows/windows-crate-tests.yml]
+permissions:
+  contents: read
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: private, crates: "-p ferris-idea-win-acl -p ferris-idea-session" }
+          - { name: base, crates: "-p ferris-idea-core -p ferris-idea-terminal -p ferris-idea-remote -p ferris-idea-vcs" }
+          - { name: hosts, crates: "-p ferris-idea-languages -p ferris-idea-host" }
+    steps:
+      - run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tests
+        shell: pwsh
+        run: |
+          $env:CC_x86_64_pc_windows_msvc = 'clang-cl'
+          cargo test --locked ${{ matrix.crates }} --no-fail-fast --target x86_64-pc-windows-msvc 2>&1 | Tee-Object tests.txt
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: tests-${{ matrix.name }}
+          path: tests.txt
+          retention-days: 7
