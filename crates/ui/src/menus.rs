@@ -519,6 +519,8 @@ pub const MENUS: &[(&str, &[Entry])] = &[
             A("Split Terminal Right", "Terminal.SplitVertically"),
             A("Split Terminal Down", "Terminal.SplitHorizontally"),
             A("Rename Terminal Session", "Terminal.RenameSession"),
+            // SPEC-0323 v29 behaviour 114.
+            A("Share Terminal in Room…", "Terminal.ShareInRoom"),
             Sub(
                 "AI Assistant",
                 &[

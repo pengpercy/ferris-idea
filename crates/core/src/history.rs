@@ -15,6 +15,9 @@ use crate::watch::FileChange;
 pub const HISTORY_DIR: &str = ".ferris-idea/history";
 /// Largest file that is recorded.
 pub const MAX_RECORDED_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The longest line of the log read; ours are far shorter.
+const MAX_LINE: u64 = 1024 * 1024;
 /// Default retention for [`LocalHistory::prune`].
 pub const DEFAULT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Entries kept per file, and workspace labels kept, after a compaction (behaviour 8).
@@ -219,7 +222,8 @@ impl LocalHistory {
         let mut line = Vec::new();
         loop {
             line.clear();
-            let n = reader.read_until(b'\n', &mut line).map_err(io)?;
+            let mut one = std::io::Read::take(&mut reader, MAX_LINE);
+            let n = one.read_until(b'\n', &mut line).map_err(io)?;
             // A line still being written is read next time.
             if n == 0 || line.last() != Some(&b'\n') {
                 break;
@@ -428,7 +432,7 @@ impl LocalHistory {
         match &self.entry(path, revision)?.hash {
             Some(h) => self
                 .object(h)
-                .and_then(|o| o.read())
+                .and_then(|o| o.read(MAX_RECORDED_BYTES))
                 .map(|(_, bytes)| Some(bytes))
                 .map_err(io),
             None => Ok(None),

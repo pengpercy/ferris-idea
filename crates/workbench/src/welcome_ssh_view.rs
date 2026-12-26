@@ -303,7 +303,7 @@ impl WelcomeSshView {
         } else {
             &self.user
         };
-        window.focus(&target.read(cx).focus());
+        window.focus(&target.read(cx).focus(), cx);
         cx.notify();
     }
 
@@ -448,7 +448,7 @@ impl WelcomeSshView {
             v.show_busy(format!("Connecting to {spec}…"), cx);
         });
         self._chooser_events = Some(cx.subscribe_in(&chooser, window, Self::on_chooser));
-        window.focus(&chooser.read(cx).field_focus(cx));
+        window.focus(&chooser.read(cx).field_focus(cx), cx);
         self.chooser = Some(chooser);
         self.stage = Stage::Chooser;
         self.connect(spec, cx);
@@ -552,7 +552,7 @@ impl WelcomeSshView {
                     self.back(cx);
                 }
             }
-            RemoteEvent::FocusField => window.focus(&view.read(cx).field_focus(cx)),
+            RemoteEvent::FocusField => window.focus(&view.read(cx).field_focus(cx), cx),
             // Files, the terminal and the backend belong to the project window.
             _ => view.update(cx, |v, cx| {
                 v.show_error(
@@ -625,7 +625,7 @@ impl WelcomeSshView {
                     .position(|f| f.read(cx).focus().is_focused(window))
                     .unwrap_or(0);
                 let next = (at + if m.shift { 2 } else { 1 }) % 3;
-                window.focus(&fields[next].read(cx).focus());
+                window.focus(&fields[next].read(cx).focus(), cx);
             }
             _ => return,
         }

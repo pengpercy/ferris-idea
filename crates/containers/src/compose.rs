@@ -427,7 +427,8 @@ impl ComposeCli {
                 std::env::join_paths(path).map_err(|e| e.to_string())?,
             );
         }
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        // A CLI that is being updated ("Text file busy") runs a moment later.
+        let mut child = ferris_idea_core::spawn::spawn(&mut cmd).map_err(|e| e.to_string())?;
         // Both streams line by line in the order they arrive (OBS-0116 D7).
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {

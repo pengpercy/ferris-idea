@@ -1,0 +1,1 @@
+| SPEC-0074/AK-5 (v3) | `GotoView` (`goto-apply`, `goto-cancel`, `typed_name`); `WorkbenchView::closing_popup`, `open_rename` | `crates/workbench/tests/it/rename_by_mouse.rs::the_rename_popup_is_finished_with_the_mouse` |

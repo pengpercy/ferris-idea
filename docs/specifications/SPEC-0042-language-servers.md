@@ -1,6 +1,7 @@
 # SPEC-0042: Language server registry
 
-- **Version:** 30 · **Date:** 2026-12-22 (v30: which servers start in safe mode is SPEC-0278 v7
+- **Version:** 31 · **Date:** 2026-12-23 (v31: file URIs on Windows, behaviour 49, AK-56, for M21.1);
+  2026-12-22 (v30: which servers start in safe mode is SPEC-0278 v7
   behaviour 9; jdtls and rust-analyzer no longer do, behaviours 17 and 17a); 2026-12-09 (v29: bash-language-server gets the opened texts again
   only after its background read of the saved files has ended, which its log says and its
   diagnostics do not, behaviour 34, AK-34; found by the server CI, where completion after a
@@ -684,6 +685,12 @@ one — instead of failing with "command not found" in the middle of a feature.
     opaque); it reads only. [STD: CSS Color Level 4, LSP `textDocument/documentColor` (its shape
     of answer); OBS-0097 HC3: the reference shows a square in the gutter beside `color: red` and
     `color: blue`; ADR-0008]
+49. **File URIs on Windows (v31):** `C:\a b` is sent as `file:///C%3A/a%20b` and `\\server\share` as
+    `file://server/share`, with or without the prefix `\\?\` of a resolved path. A URI from a server
+    becomes the resolved form of the path (`\\?\C:\a b`), which the project folder has too, whether
+    the server writes the drive as `C:`, `c:` or `c%3A`; diagnostics are matched to the file the same
+    way. Before v31 the whole Windows path was one percent-encoded name and no server knew the file.
+    On other systems nothing changes. [STD: RFC 8089]
 
 ## Acceptance criteria
 - **AK-1** With a crafted `PATH`: the first available candidate wins over later ones; a missing program is
@@ -972,6 +979,9 @@ one — instead of failing with "command not found" in the middle of a feature.
   jar below the Maven repository; a missing jar, `$USER_HOME$` and a jar outside the project are
   left out; without the repository its jar is left out; in safe mode jdtls does not start (v30);
   with a `pom.xml` no libraries.
+- **AK-56 (v31, behaviour 49)** Unit tests `file_uris::tests`, with the rules of Windows on every
+  system: drive, network and resolved paths to URIs and back; the spellings of one file give one path
+  and one URI; paths of Unix as before, with a backslash as part of a name.
 
 ## Out of scope
 Installing servers automatically, per-project server settings, servers over TCP, version checks;

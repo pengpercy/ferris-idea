@@ -1091,7 +1091,7 @@ impl ContainersView {
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(pane.scroll.clone())
+        .track_scroll(&pane.scroll)
         .font_family(mono)
         .text_xs()
         .flex_1();
@@ -1112,7 +1112,7 @@ impl ContainersView {
                 .border_l_1()
                 .border_color(if focused { c(p.focus) } else { c(p.separator) })
                 // Scrolling up with the wheel or the trackpad stops following.
-                .on_scroll_wheel(cx.listener(|this, ev: &gpui::ScrollWheelEvent, _, cx| {
+                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
                     if f32::from(ev.delta.pixel_delta(px(ROW_H)).y) > 0.
                         && let Some(p) = this.pane.as_mut()
                         && p.follow

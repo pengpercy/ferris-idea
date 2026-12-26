@@ -147,7 +147,7 @@ impl ProjectsView {
         if self.standalone {
             cx.emit(ProjectsEvent::Close);
         } else {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
     }
 
@@ -215,7 +215,7 @@ impl ProjectsView {
         let location = self.default_location.clone();
         self.location.update(cx, |f, cx| f.set_text(&location, cx));
         if let Some(window) = window {
-            window.focus(&self.first.read(cx).focus());
+            window.focus(&self.first.read(cx).focus(), cx);
         }
         cx.notify();
     }
@@ -278,7 +278,7 @@ impl ProjectsView {
                     } else {
                         self.first.read(cx).focus()
                     };
-                    window.focus(&next);
+                    window.focus(&next, cx);
                 }
                 _ => return,
             }

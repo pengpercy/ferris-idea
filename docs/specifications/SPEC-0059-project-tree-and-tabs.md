@@ -1,6 +1,6 @@
 # SPEC-0059: Project tree and editor tabs
 
-- **Version:** 9.11 · **Date:** 2026-11-18 (v9.11: the Project tree follows files and folders other programs create, delete or rename within a second, behaviour 31, AK-20; window check OBS-0096 FW1); 2026-11-15 (v9.10: Iterate Recent Files in the Switcher, behaviour 27h, AK-19; tenth package of docs/research/KEYMAP_COVERAGE.md); 2026-11-15 (v9.9: `ReopenClosedTab` has no shortcut in the default keymap, behaviour 22b; Ctrl+Alt+Shift+T is Refactor This there); 2026-11-14 (v9.8: `ForceRefresh` reads the project and its Git state again without trusting what Ferris IDEA remembers, behaviour 30, AK-18; ninth package of docs/research/KEYMAP_COVERAGE.md; v9.7: `NextEditorTab` and `PreviousEditorTab` step through the editor tabs, behaviour 29, AK-17; eighth package of docs/research/KEYMAP_COVERAGE.md; v9.6: `NewScratchFile` creates a scratch file of a chosen kind in the user's scratches folder, behaviour 28, AK-16; sixth package of docs/research/KEYMAP_COVERAGE.md; v9.5: the tab menu's copy entries also have the path with the line number and Copy Reference, behaviour 18, SPEC-0332 v2; v9.4 2026-11-13: the Switcher in detail — two columns, shortcut characters, Recent Locations, the folder line, open in a split — and the tab menu's first item named Close, behaviour 27, OBS-0031 run of 2026-11-13; v9.3: Select In, Reload All from Disk and Save As, behaviours 24–26; docs/research/KEYMAP_COVERAGE.md; v9.2 2026-11-10: Reopen Closed Tab restores the former place, behaviour 23; v9.1: implementation decisions, behaviour 22; v9: overflow, limit 30, Editor Tabs settings, tab menu and tab actions, pinned tabs, OBS-0031; v2: file status colours; v3: tab menu; v4: problem marks;
+- **Version:** 9.12 · **Date:** 2026-12-26 (v9.12: closing one tab with unsaved changes asks, when it is closed with the mouse, behaviour 5, AK-21; UX run of 2026-12-26); 2026-11-18 (v9.11: the Project tree follows files and folders other programs create, delete or rename within a second, behaviour 31, AK-20; window check OBS-0096 FW1); 2026-11-15 (v9.10: Iterate Recent Files in the Switcher, behaviour 27h, AK-19; tenth package of docs/research/KEYMAP_COVERAGE.md); 2026-11-15 (v9.9: `ReopenClosedTab` has no shortcut in the default keymap, behaviour 22b; Ctrl+Alt+Shift+T is Refactor This there); 2026-11-14 (v9.8: `ForceRefresh` reads the project and its Git state again without trusting what Ferris IDEA remembers, behaviour 30, AK-18; ninth package of docs/research/KEYMAP_COVERAGE.md; v9.7: `NextEditorTab` and `PreviousEditorTab` step through the editor tabs, behaviour 29, AK-17; eighth package of docs/research/KEYMAP_COVERAGE.md; v9.6: `NewScratchFile` creates a scratch file of a chosen kind in the user's scratches folder, behaviour 28, AK-16; sixth package of docs/research/KEYMAP_COVERAGE.md; v9.5: the tab menu's copy entries also have the path with the line number and Copy Reference, behaviour 18, SPEC-0332 v2; v9.4 2026-11-13: the Switcher in detail — two columns, shortcut characters, Recent Locations, the folder line, open in a split — and the tab menu's first item named Close, behaviour 27, OBS-0031 run of 2026-11-13; v9.3: Select In, Reload All from Disk and Save As, behaviours 24–26; docs/research/KEYMAP_COVERAGE.md; v9.2 2026-11-10: Reopen Closed Tab restores the former place, behaviour 23; v9.1: implementation decisions, behaviour 22; v9: overflow, limit 30, Editor Tabs settings, tab menu and tab actions, pinned tabs, OBS-0031; v2: file status colours; v3: tab menu; v4: problem marks;
   v5: the empty editor area, behaviour 11; v6: navigation bar line and popup, behaviours 12–13; v7:
   popup placed at the navigation path with icons, behaviour 14, OBS-0018; v8: nodes without a folder
   on disk are never marked, OBS-0027)
@@ -35,8 +35,16 @@ between open files.
 4. **Tab limit:** at most 10 tabs; opening an eleventh closes the least recently activated tab without
    unsaved changes (none is closed if all have changes). [GEN]
 5. **Closing:** the tab's close button, a middle click or `CloseContent` closes a tab; the tab activated
-   before it becomes active again. A tab with unsaved changes is not closed by `CloseContent` until saved
-   or closed a second time (no silent loss). [GEN]
+   before it becomes active again. (v9.12) When no other tab shows the file and it has
+   unsaved changes, the close button, a middle click and Close in the tab's menu ask the question of
+   behaviour 18 for this one file ("Save", "Don't Save", "Cancel") and close nothing before the
+   answer; `CloseContent` by its key or from the menu bar says so in the status line and closes on the
+   second try. A change given up in either way is dropped everywhere: the file opens again as it was
+   saved, also in a `local://` window. Until v9.11 the close button and a middle click closed at once,
+   without a word: in a local window the change was lost; in a `local://` window it stayed unseen in
+   the backend and was no longer named when quitting (SPEC-0261). Save (also Save All of behaviour 18)
+   waits there until the text is on the disk; until v9.11 the tab stayed open as "could not save". Nothing saves a file by itself when
+   its tab closes. [GEN]
 6. **Switching:** `NextTab`/`PreviousTab` activate the neighbour tab, wrapping around;
    `ActivateProjectToolWindow` shows or hides the tree. Keys go to the editor first; actions it does not
    handle reach the workbench. [OSS, GEN]
@@ -320,6 +328,11 @@ between open files.
   selects the file used before and ⌘E (⌃ still held) the next one, which Enter opens
   (`tenth_package_keymap.rs::command_e_iterates_the_switcher`). On screen: not checked.
 
+- **AK-21 (v9.12, behaviour 5)** In a local and in a `local://` window of the test harness, with a changed
+  file: its close button, a middle click and Close in its menu ask and Cancel keeps tab and text; after
+  Don't Save, and after the second `CloseContent`, the disk is unchanged and the file opens again as
+  saved; Save writes it; an unchanged tab closes without a question
+  (`close_tab_asks.rs::closing_an_unsaved_tab_asks*`).
 - **AK-20 (v9.11, behaviour 31)** The folders the tree has read and their comparison with the
   disk: a file created, renamed or deleted, a new folder and a file that became a folder make it
   differ, also with the project opened through a symbolic link; a folder never read, a hidden
@@ -338,7 +351,7 @@ server has published diagnostics for (a whole-project analysis).
 ## Known deviations from the reference
 The Switcher (behaviour 27): which letter a tool window without a digit gets, the order of walking with ⌃⇥ and the effect of the split control follow this specification, not an observation; the reference lists its own tool windows, Ferris IDEA its own. Not compared in the window after v9.4.
 The empty editor area and the navigation bar popup were compared side by side in OBS-0013 and
-OBS-0018; the rest not yet. A modified tab is protected from `CloseContent` once (the reference closes
+OBS-0018; the rest not yet. A modified tab is protected when it is closed (the reference closes
 it and keeps the change only in memory or saves automatically, depending on settings). File status
 colours follow changes made outside Ferris IDEA within 2 s, without a manual refresh (IMP-0038). Problem
 marks of files that are not open depend on what their language server publishes; whether the reference

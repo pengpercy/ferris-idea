@@ -35,6 +35,16 @@ fn succeeds(program: &str, args: &[&str]) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// The `debugpy` adapter installed for `python`, a program name or path. Runs that interpreter to
+/// find out, so for one that belongs to a project the caller asks for trust first.
+pub fn debugpy_of(python: &str) -> Option<Vec<String>> {
+    succeeds(python, &["-c", "import debugpy"]).then(|| {
+        [python, "-m", "debugpy.adapter"]
+            .map(str::to_owned)
+            .to_vec()
+    })
+}
+
 /// Command for `lldb-dap`: on the PATH (also as versioned `lldb-dap-NN` or in an LLVM
 /// directory, as Linux distributions install it), else through `xcrun` on macOS.
 pub fn lldb_dap() -> Option<Vec<String>> {
@@ -364,11 +374,7 @@ pub fn known_adapters() -> Vec<Adapter> {
             name: "debugpy",
             adapter_id: "debugpy",
             languages: &["python"],
-            command: succeeds("python3", &["-c", "import debugpy"]).then(|| {
-                ["python3", "-m", "debugpy.adapter"]
-                    .map(str::to_owned)
-                    .to_vec()
-            }),
+            command: debugpy_of("python3"),
         },
     ]
 }

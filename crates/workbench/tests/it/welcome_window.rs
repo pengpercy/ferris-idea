@@ -203,3 +203,50 @@ fn new_project_from_the_welcome_window(cx: &mut TestAppContext) {
     assert_eq!(cx.update(opened_windows).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// SPEC-0094 AK-23 (v11, behaviour 9): the Welcome window is there before the last project window
+/// goes, by Close Project and by the close button. On Linux and Windows the toolkit ends the program
+/// at the moment no window is left.
+#[gpui::test]
+fn the_welcome_window_is_there_before_the_last_project_window_goes(cx: &mut TestAppContext) {
+    let dir = folder("last");
+    let quits = isolate(cx, &dir);
+    let shop = dir.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    let without_window = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = without_window.clone();
+    let _closed = cx.update(|cx| {
+        cx.on_window_closed(move |cx, _| {
+            if cx.windows().is_empty() {
+                seen.set(seen.get() + 1);
+            }
+        })
+    });
+    for by_button in [false, true] {
+        cx.update(|cx| ferris_idea_workbench::project_windows::open_project(&shop, cx))
+            .unwrap();
+        cx.run_until_parked();
+        assert!(welcome(cx).is_none(), "the project's window replaces it");
+        let window = cx.update(opened_windows)[0];
+        if by_button {
+            let mut vcx = gpui::VisualTestContext::from_window(window, cx);
+            if vcx.simulate_close() {
+                vcx.update(|window, _| window.remove_window());
+            }
+        } else {
+            let bench = window.downcast::<ferris_idea_workbench::WorkbenchView>();
+            bench
+                .expect("a project window")
+                .update(cx, |b, window, cx| {
+                    b.menu_action("CloseProject", window, cx)
+                })
+                .unwrap();
+        }
+        cx.run_until_parked();
+        assert!(cx.update(opened_windows).is_empty(), "{by_button}");
+        assert!(welcome(cx).is_some(), "the close button: {by_button}");
+        assert_eq!(without_window.get(), 0, "the close button: {by_button}");
+    }
+    assert_eq!(quits.0.get(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}

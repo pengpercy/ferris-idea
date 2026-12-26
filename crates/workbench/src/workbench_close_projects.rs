@@ -218,22 +218,16 @@ impl WorkbenchView {
     /// window is left the app shows its Welcome window (behaviour 9, `SPEC-0355`).
     pub fn close_now(projects: &[PathBuf], cx: &mut App) {
         let benches = Self::open_benches(cx);
+        let mut windows = Vec::new();
         for root in projects {
             if let Some((_, bench)) = benches.iter().find(|(r, _)| r == root) {
                 bench.update(cx, |b, cx| b.stop_everything(cx));
             }
-            let Some(window) = crate::project_windows::unregister_window(root, cx) else {
-                continue;
-            };
-            let _ = window.update(cx, |_, window, _| window.remove_window());
+            windows.extend(crate::project_windows::unregister_window(root, cx));
         }
-        if crate::project_windows::opened_windows(cx).is_empty()
-            && let Some(hook) = cx
-                .try_global::<crate::project_windows::OnLastProjectClosed>()
-                .map(|h| h.0.clone())
-        {
-            // After the windows are gone, so the chooser is the only thing on screen.
-            cx.defer(move |cx| hook(cx));
+        crate::project_windows::welcome_before_the_last_goes(&windows, cx);
+        for window in windows {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
 

@@ -6,6 +6,7 @@
 use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*};
 
 use super::WorkbenchView;
+use crate::semantics::Annotated;
 
 /// A popup that closes without a choice on a click outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,8 +168,23 @@ impl WorkbenchView {
     ) -> Div {
         div()
             .occlude()
+            .when_some(self.popup_semantics(popup, cx), |d, keys| d.semantics(keys))
             .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                let typed = this
+                    .goto
+                    .as_ref()
+                    .filter(|_| popup == Popup::Goto)
+                    .and_then(|g| g.read(cx).typed_name(cx));
+                let at = this.rename_at.clone();
                 if this.close_popup(popup) {
+                    // A name typed and not applied is kept for the next time and named
+                    // (SPEC-0074 v3 behaviour 7).
+                    if let (Some((old, new)), Some(at)) = (typed, at) {
+                        this.status = Some(format!(
+                            "Not renamed: '{old}' stays. Rename it again to go on with '{new}'."
+                        ));
+                        this.rename_typed = Some((at.path, old, new));
+                    }
                     this.refocus_after_popup(window, cx);
                     cx.notify();
                 }

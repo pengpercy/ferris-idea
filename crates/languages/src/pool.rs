@@ -90,15 +90,20 @@ impl Server {
     }
 
     /// Brings `uri` to `text` on the server: `didOpen` the first time, `didChange` (whole text) when
-    /// the text differs. Returns whether anything was sent.
+    /// the text differs. `text` is asked for when nobody else can send one any more; `None` sends
+    /// nothing. Returns whether anything was sent.
     async fn sync(
         &self,
         uri: &str,
         language: LanguageId,
-        text: &str,
+        text: impl FnOnce() -> Option<String>,
         wait: Duration,
     ) -> Result<bool, LspError> {
         let mut docs = self.docs.lock().await;
+        let Some(text) = text() else {
+            return Ok(false);
+        };
+        let text = text.as_str();
         let mut before = self.publication(uri);
         // Checked before sending: a read that ends meanwhile may still have replaced the text.
         let reading = self.rereads_saved_files && !self.background_read.load(Ordering::SeqCst);
@@ -536,7 +541,31 @@ fn track_loading(work: &mut std::collections::HashSet<String>, params: &Value) {
     }
 }
 
-type Slot = Arc<Mutex<Option<Arc<Server>>>>;
+/// The place of one server of the pool: a workspace and a command.
+struct Place {
+    /// Locked while the server starts and while it is stopped, so the next one starts only when
+    /// the old one is gone (jdtls locks its data folder).
+    server: Mutex<Option<Arc<Server>>>,
+    /// Changes when the project's last user goes: a start on its way is given up.
+    ends: tokio::sync::watch::Sender<()>,
+    /// When the server was last asked for.
+    asked: StdMutex<std::time::Instant>,
+    /// Whether [`end_when_idle`] watches the server.
+    watched: AtomicBool,
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self {
+            server: Mutex::default(),
+            ends: tokio::sync::watch::Sender::new(()),
+            asked: StdMutex::new(std::time::Instant::now()),
+            watched: AtomicBool::new(false),
+        }
+    }
+}
+
+type Slot = Arc<Place>;
 
 /// The pool: its own runtime thread and the running servers by workspace and command.
 pub(crate) struct Pool {
@@ -676,16 +705,23 @@ impl Pool {
         server: Resolved,
         wait: Duration,
     ) -> Result<Arc<Server>, LspError> {
-        let slot = lock(&self.servers)
-            .entry((root.to_path_buf(), server.command.clone()))
-            .or_default()
-            .clone();
+        let (slot, mut ends) = {
+            let mut servers = lock(&self.servers);
+            let slot = servers
+                .entry((root.to_path_buf(), server.command.clone()))
+                .or_default();
+            *lock(&slot.asked) = std::time::Instant::now();
+            // From here on: a project that closed before does not end this start.
+            (Arc::clone(slot), slot.ends.subscribe())
+        };
         let root = root.to_path_buf();
         let key = (root.clone(), server.command.clone());
+        let place_key = key.clone();
         // Asked here: the pool's own thread knows nothing of the question.
         let may_start = may_start();
-        self.run(async move {
-            let mut slot = slot.lock().await;
+        let place = Arc::clone(&slot);
+        let start = async move {
+            let mut slot = slot.server.lock().await;
             if let Some(s) = slot.as_ref()
                 && !s.client.is_closed()
             {
@@ -757,6 +793,21 @@ impl Pool {
             }
             *slot = Some(Arc::clone(&s));
             Ok(s)
+        };
+        self.run(async move {
+            let found = tokio::select! {
+                biased;
+                // Dropping the start kills the process it began.
+                _ = ends.changed() => Err(project_closed()),
+                found = start => found,
+            };
+            if found.is_ok()
+                && lock(&USERS).left(&place_key.0)
+                && !place.watched.swap(true, Ordering::SeqCst)
+            {
+                tokio::spawn(end_when_idle(self, place_key, Arc::clone(&place)));
+            }
+            found
         })
         .await?
     }
@@ -770,8 +821,22 @@ impl Pool {
         text: &str,
         wait: Duration,
     ) -> Result<bool, LspError> {
-        let (s, uri, text) = (Arc::clone(server), file_uri(file), text.to_owned());
-        self.run(async move { s.sync(&uri, language, &text, wait).await })
+        let text = text.to_owned();
+        self.sync_newest(server, file, language, || Some(text), wait)
+            .await
+    }
+
+    /// As [`Pool::sync`] with the text that `text` gives when it is this file's turn.
+    async fn sync_newest(
+        &'static self,
+        server: &Arc<Server>,
+        file: &Path,
+        language: LanguageId,
+        text: impl FnOnce() -> Option<String> + Send + 'static,
+        wait: Duration,
+    ) -> Result<bool, LspError> {
+        let (s, uri) = (Arc::clone(server), file_uri(file));
+        self.run(async move { s.sync(&uri, language, text, wait).await })
             .await?
     }
 }
@@ -819,6 +884,19 @@ pub async fn loaded_within(root: &Path, file: &Path, wait: Duration) -> bool {
 /// Sends the editor's text of `file` to its server so diagnostics follow typing; starts the server
 /// when needed. Does nothing for files without a language server or with the pool off.
 pub async fn sync_text(root: &Path, file: &Path, text: &str) -> Result<(), LspError> {
+    let text = text.to_owned();
+    sync_newest(root, file, || Some(text)).await
+}
+
+/// As [`sync_text`] for who sends each change in turn: `text` gives the file's newest text at the moment
+/// it goes out, `None` when the file is closed. A question brings its own text along and may have
+/// overtaken this one, so a text taken any earlier could put an older one back in the server
+/// (`SPEC-0318` behaviour 7).
+pub async fn sync_newest(
+    root: &Path,
+    file: &Path,
+    text: impl FnOnce() -> Option<String> + Send + 'static,
+) -> Result<(), LspError> {
     let Some(pool) = pool() else {
         return Ok(());
     };
@@ -827,7 +905,8 @@ pub async fn sync_text(root: &Path, file: &Path, text: &str) -> Result<(), LspEr
     let resolved = crate::servers::resolve_for(language, root)?;
     let wait = Duration::from_secs(60);
     let server = pool.server(root, resolved, wait).await?;
-    pool.sync(&server, file, language, text, wait).await?;
+    pool.sync_newest(&server, file, language, text, wait)
+        .await?;
     Ok(())
 }
 
@@ -841,7 +920,7 @@ pub async fn close_text(file: &Path) {
     let _ = pool
         .run(async move {
             for slot in slots {
-                if let Some(s) = slot.lock().await.clone() {
+                if let Some(s) = slot.server.lock().await.clone() {
                     s.close_document(&uri).await;
                 }
             }
@@ -888,7 +967,7 @@ pub fn files_moved(root: &Path, from: &Path, to: &Path) {
     let (tx, rx) = std::sync::mpsc::channel();
     pool.handle.spawn(async move {
         for slot in slots {
-            let server = slot.lock().await.clone();
+            let server = slot.server.lock().await.clone();
             if let Some(s) = server.filter(|s| !s.client.is_closed()) {
                 s.close_document(&old).await;
                 for (method, params) in &notifications {
@@ -938,6 +1017,7 @@ pub fn watches(root: &Path) -> bool {
         lock(&p.servers).iter().any(|((folder, _), slot)| {
             concerns(folder, root)
                 && slot
+                    .server
                     .try_lock()
                     .map(|s| s.as_ref().is_some_and(|s| !s.client.is_closed()))
                     .unwrap_or(true)
@@ -1061,7 +1141,7 @@ async fn tell_disk_changes(
         .collect();
     for (key, slot) in slots {
         // A server that is starting is waited for: it may have read the disk before the change.
-        let server = slot.lock().await.clone();
+        let server = slot.server.lock().await.clone();
         let Some(server) = server.filter(|s| !s.client.is_closed()) else {
             continue;
         };
@@ -1123,7 +1203,8 @@ pub fn running() -> usize {
         lock(&p.servers)
             .values()
             .filter(|slot| {
-                slot.try_lock()
+                slot.server
+                    .try_lock()
                     .map(|s| s.as_ref().is_some_and(|s| !s.client.is_closed()))
                     .unwrap_or(true)
             })
@@ -1150,7 +1231,7 @@ pub fn change_settings(root: &Path, program: &str, settings: Value) -> usize {
     pool.handle.spawn(async move {
         let mut changed = 0;
         for slot in slots {
-            let server = slot.lock().await.clone();
+            let server = slot.server.lock().await.clone();
             if let Some(s) = server.filter(|s| !s.client.is_closed())
                 && s.client.change_settings(settings.clone()).await.is_ok()
             {
@@ -1168,6 +1249,9 @@ pub fn shutdown() {
         return;
     };
     let slots: Vec<Slot> = lock(&pool.servers).drain().map(|(_, s)| s).collect();
+    for slot in &slots {
+        slot.ends.send_replace(());
+    }
     stop_slots(pool, slots, true);
 }
 
@@ -1228,25 +1312,182 @@ fn stop_slots(pool: &'static Pool, slots: Vec<Slot>, wait: bool) {
     if slots.is_empty() {
         return;
     }
+    // Whoever waits gets the kill within its 3 s (behaviour 6: at most 2 s).
+    let (answer, exit) = if wait {
+        (Duration::from_millis(1200), Duration::from_millis(800))
+    } else {
+        (crate::lsp::SHUTDOWN_ANSWER, crate::lsp::EXIT_WAIT)
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     pool.handle.spawn(async move {
         let mut stops = Vec::new();
         for slot in slots {
-            if let Some(s) = slot.lock().await.take() {
-                stops.push(tokio::spawn(async move {
-                    let _ = s.client.request("shutdown", Value::Null).await;
-                    let _ = s.client.notify("exit", Value::Null).await;
-                }));
-            }
+            stops.push(tokio::spawn(async move {
+                if let Some(s) = slot.server.lock().await.take() {
+                    s.client.stop(answer, exit).await;
+                }
+            }));
         }
         for stop in stops {
-            let _ = tokio::time::timeout(Duration::from_secs(2), stop).await;
+            let _ = stop.await;
         }
         let _ = tx.send(());
     });
     if wait {
         let _ = rx.recv_timeout(Duration::from_secs(3));
     }
+}
+
+/// How long the server of a project nobody has open any more stays after the last question.
+const IDLE: Duration = Duration::from_secs(30);
+
+/// Who has which project open in this process: windows and host sessions.
+#[derive(Default)]
+struct Users {
+    open: std::collections::BTreeMap<PathBuf, usize>,
+    /// Projects that were open and are not any more.
+    closed: std::collections::BTreeSet<PathBuf>,
+}
+
+static USERS: StdMutex<Users> = StdMutex::new(Users {
+    open: std::collections::BTreeMap::new(),
+    closed: std::collections::BTreeSet::new(),
+});
+
+impl Users {
+    /// Whether someone has the workspace `root`, or a folder around it, open.
+    fn has(&self, root: &Path) -> bool {
+        let real = canonical(root);
+        self.open
+            .keys()
+            .any(|open| root.starts_with(open) || real.starts_with(open))
+    }
+
+    /// Whether `root` was open and nobody has it open now. A project that never was (the MCP
+    /// server without a window) keeps its servers.
+    fn left(&self, root: &Path) -> bool {
+        if self.closed.is_empty() {
+            return false;
+        }
+        let real = canonical(root);
+        self.closed
+            .iter()
+            .any(|closed| root.starts_with(closed) || real.starts_with(closed))
+            && !self.has(root)
+    }
+}
+
+/// A project someone has open: while one of these exists for a root, its language servers stay;
+/// when the last one is dropped they are stopped in the background (`SPEC-0090` v4 behaviour 8).
+#[derive(Debug)]
+pub struct ProjectUse {
+    /// The folder as named and as it is on disk (one entry when they are the same).
+    roots: Vec<PathBuf>,
+}
+
+/// Notes that the project `root` is open until the answer is dropped. Works without the pool too:
+/// it may be switched on later.
+#[must_use = "the project counts as closed when this is dropped"]
+pub fn use_project(root: &Path) -> ProjectUse {
+    let mut roots = vec![root.to_path_buf(), canonical(root)];
+    roots.dedup();
+    let mut users = lock(&USERS);
+    for r in &roots {
+        *users.open.entry(r.clone()).or_default() += 1;
+        users.closed.remove(r);
+    }
+    ProjectUse { roots }
+}
+
+impl Drop for ProjectUse {
+    fn drop(&mut self) {
+        {
+            let mut users = lock(&USERS);
+            for r in &self.roots {
+                let Some(n) = users.open.get_mut(r) else {
+                    continue;
+                };
+                *n -= 1;
+                if *n == 0 {
+                    users.open.remove(r);
+                    users.closed.insert(r.clone());
+                }
+            }
+        }
+        // All waiting happens on the pool's thread, never on the window's.
+        if let Some(pool) = pool() {
+            end_closed(pool);
+        }
+    }
+}
+
+/// Stops the servers of every project that was open and is not any more. What it ends is settled
+/// here, so a question asked after the close is not taken for one from before it.
+fn end_closed(pool: &'static Pool) {
+    let places: Vec<_> = lock(&pool.servers)
+        .iter()
+        .map(|(key, slot)| (key.clone(), Arc::clone(slot)))
+        .collect();
+    for (key, slot) in places {
+        let users = lock(&USERS);
+        if users.left(&key.0) {
+            // Under the lock: a window that opens the project from here on starts afresh.
+            slot.ends.send_replace(());
+            pool.handle.spawn(end_place(pool, key, slot));
+        }
+    }
+}
+
+/// Stops the server in `slot` unless the project was opened again meanwhile, and forgets the
+/// place when nobody waits for it.
+async fn end_place(pool: &'static Pool, key: (PathBuf, PathBuf), slot: Slot) {
+    let mut server = slot.server.lock().await;
+    if !lock(&USERS).left(&key.0) {
+        return;
+    }
+    if let Some(s) = server.take() {
+        s.client
+            .stop(crate::lsp::SHUTDOWN_ANSWER, crate::lsp::EXIT_WAIT)
+            .await;
+    }
+    drop(server);
+    let mut servers = lock(&pool.servers);
+    // Two: the map's and ours. New ones are only made under this lock.
+    if servers
+        .get(&key)
+        .is_some_and(|s| Arc::ptr_eq(s, &slot) && Arc::strong_count(s) == 2)
+    {
+        servers.remove(&key);
+    }
+}
+
+/// Follows a server that was started for a project nobody has open (a question a window left
+/// behind, or an agent's) and stops it once nothing has asked it for [`IDLE`].
+async fn end_when_idle(pool: &'static Pool, key: (PathBuf, PathBuf), slot: Slot) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if !lock(&USERS).left(&key.0) {
+            break;
+        }
+        // Locked: it starts or ends right now.
+        let Ok(server) = slot.server.try_lock() else {
+            continue;
+        };
+        let Some(s) = server.as_ref() else { break };
+        // A question under way holds the server; the time counts from its end.
+        if Arc::strong_count(s) > 1 {
+            *lock(&slot.asked) = std::time::Instant::now();
+        } else if lock(&slot.asked).elapsed() >= IDLE {
+            drop(server);
+            end_place(pool, key, Arc::clone(&slot)).await;
+            break;
+        }
+    }
+    slot.watched.store(false, Ordering::SeqCst);
+}
+
+fn project_closed() -> LspError {
+    LspError::Closed("the project was closed".into())
 }
 
 #[cfg(test)]

@@ -136,3 +136,36 @@ fn an_untrusted_folder_runs_nothing_on_both_paths(cx: &mut TestAppContext) {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// SPEC-0094 AK-23 (v11, behaviour 9): Don't Open in the only window has the Welcome window there
+/// before that window goes.
+#[gpui::test]
+fn dont_open_never_leaves_the_program_without_a_window(cx: &mut TestAppContext) {
+    use ferris_idea_workbench::project_windows::{OnLastProjectClosed, RecentProjectsFile};
+    ferris_idea_core::trust::enforce();
+    cx.executor().allow_parking();
+    let dir = scratch("dont-open", cx);
+    let without_window = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = without_window.clone();
+    let _closed = cx.update(|cx| {
+        cx.set_global(RecentProjectsFile(dir.join("recent-projects")));
+        cx.set_global(ferris_idea_workbench::welcome_view::WelcomePluginsDir(
+            dir.join("plugins"),
+        ));
+        cx.set_global(OnLastProjectClosed(std::rc::Rc::new(
+            ferris_idea_workbench::welcome_view::show,
+        )));
+        cx.on_window_closed(move |cx, _| seen.set(seen.get() || cx.windows().is_empty()))
+    });
+    let (bench, cx) = open_window(&dir, true, cx);
+    bench.update_in(cx, |b, window, cx| b.ask_trust(true, window, cx));
+    drop(bench);
+    cx.simulate_prompt_answer("Don't Open");
+    cx.run_until_parked();
+    let welcome = cx
+        .cx
+        .update(|cx| ferris_idea_workbench::welcome_view::welcome_window(cx));
+    assert!(welcome.is_some());
+    assert!(!without_window.get());
+    let _ = std::fs::remove_dir_all(&dir);
+}

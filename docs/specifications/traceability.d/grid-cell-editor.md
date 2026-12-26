@@ -1,0 +1,2 @@
+| SPEC-0107/AK-5 (v3, a cell edited with the mouse) | `crates/workbench/src/services_view.rs` (`edit_cell`, `keep_edit`, `cell_editor`) | `grid_cell_editor::ak5_a_cell_is_edited_with_the_mouse` (workbench `it`) |
+| SPEC-0107/AK-6 (v3, a cell edited with the keyboard) | `crates/workbench/src/services_view.rs` (`edit_cell`, `type_into_cell`, `cell_editor`) | `grid_cell_editor::ak6_a_cell_is_edited_with_the_keyboard` (workbench `it`) |

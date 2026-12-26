@@ -139,7 +139,7 @@ fn run_rows_intention_submenus_and_the_preview_beside_the_list(cx: &mut TestAppC
             .any(|l| l.contains("$ sh -c") && l.contains("'shop.Inventory'")),
         "{lines:?}"
     );
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 
     // AK-13: on the comparison of strings the own fix's preview stands beside the list, before
     // and after.
@@ -172,7 +172,7 @@ fn run_rows_intention_submenus_and_the_preview_beside_the_list(cx: &mut TestAppC
                     && after.iter().any(|l| l.contains("equals(s)")))),
         "{lines:?}"
     );
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
 
     // AK-12: an intention has Disable and the settings in its submenu; Disable writes the test's
     // settings file, and the intention is left out of the next list.
@@ -203,7 +203,7 @@ fn run_rows_intention_submenus_and_the_preview_beside_the_list(cx: &mut TestAppC
             .read_with(cx, |v, _| v.footer())
             .ends_with("→ options")
     );
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     popup.update(cx, |v, cx| {
         v.choose_option(&format!("Disable '{javadoc}'"), cx)
     });
@@ -235,10 +235,10 @@ fn run_rows_intention_submenus_and_the_preview_beside_the_list(cx: &mut TestAppC
     });
     cx.run_until_parked();
     let dialog = bench.read_with(cx, |b, _| b.settings_dialog()).unwrap();
-    cx.update(|window, cx| window.draw(cx).clear());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     dialog.update_in(cx, |v, window, cx| {
         v.select_row(12, cx);
-        window.focus(&v.focus());
+        window.focus(&v.focus(), cx);
     });
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -250,4 +250,50 @@ fn run_rows_intention_submenus_and_the_preview_beside_the_list(cx: &mut TestAppC
     );
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&settings);
+}
+
+/// `SPEC-0154` behaviour 3: the selection of a row spans the menu but for the frame and the margin
+/// of an item, and the arrow of a submenu stands at the right end of its row. A list lays a row out
+/// by its content unless the row is stretched.
+#[gpui::test]
+fn a_context_action_row_spans_the_menu(cx: &mut TestAppContext) {
+    use ferris_idea_ui::metrics::{MENU_ITEM_MARGIN_X, MENU_ITEM_PADDING_X, MENU_PADDING_X};
+
+    let settings = folder("row-width-settings");
+    let root = folder("row-width-project");
+    let file = root.join("a.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    cx.update(|cx| {
+        cx.set_global(IdeSettingsFile(settings.join("settings.toml")));
+        cx.set_global(ThemeFile(settings.join("theme")));
+        cx.set_global(CurrentIdeSettings(ferris_idea_core::IdeSettings::default()));
+    });
+    let at = root.clone();
+    let window = cx.add_window(move |_, cx| WorkbenchView::new(&at, cx));
+    let bench = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(gpui::size(px(1372.), px(860.)));
+    open(&bench, cx, &file);
+    bench.update_in(cx, |b, window, cx| {
+        b.open_context_actions_with(vec![intention("Sort"), intention("Join lines")], window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    let popup = cx.debug_bounds("intentions-popup").expect("the menu");
+    let row = cx
+        .debug_bounds("intention-row-0")
+        .expect("the selected row");
+    let arrow = cx.debug_bounds("intention-arrow-0").expect("the arrow");
+    // The frame's border and padding, then the margin of an item, on both sides.
+    let inset = px(1. + MENU_PADDING_X + MENU_ITEM_MARGIN_X);
+    assert_eq!(row.left(), popup.left() + inset, "{row:?} in {popup:?}");
+    assert_eq!(row.right(), popup.right() - inset, "{row:?} in {popup:?}");
+    assert_eq!(
+        arrow.right(),
+        row.right() - px(MENU_ITEM_PADDING_X),
+        "{arrow:?} in {row:?}"
+    );
+    let _ = std::fs::remove_dir_all(&settings);
+    let _ = std::fs::remove_dir_all(&root);
 }

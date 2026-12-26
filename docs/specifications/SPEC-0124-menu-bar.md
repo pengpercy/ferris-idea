@@ -1,6 +1,8 @@
 # SPEC-0124: Menu bar
 
-- **Version:** 21 · **Date:** 2026-12-04 (v21: the items of Extract/Introduce read Extract Variable…,
+- **Version:** 22 · **Date:** 2026-12-25 (v22: the Edit menu acts on the text that has the focus and
+  never on an editor behind a dialog, a right click in a text field opens a menu, behaviours 22 and 23,
+  AK-22 and AK-23); 2026-12-04 (v21: the items of Extract/Introduce read Extract Variable…,
   Extract Constant…, Extract Field… as in the context menu, Refactor This and SPEC-0095, so one
   refactoring has one name in the menu bar, Find Action, the context menu and the status bar; they
   read Introduce … until v20); 2026-11-26 (v20: the menu item of the thirteenth keymap package,
@@ -212,6 +214,16 @@ reference.
     `ZoomOutIdeAction`, `ResetIdeScaleAction`, SPEC-0061 v20 behaviour 69). [OSS: title from
     `ActionsBundle.properties`; the place beside Surround With… and the Zoom IDE labels are
     Ferris IDEA's]
+22. **v22 – The Edit menu acts on the text that has the focus:** Undo, Redo, Cut, Copy, Paste, Paste from
+    History…, Delete, Select All and every other item that edits or selects text go to the text field or
+    editor that has the focus. While a dialog, a popup or a tool window has the focus and nothing in it
+    can take the item, the item does nothing; it never reaches the editor behind. Copy and Select All
+    act on a result grid as their keys do. The list of Paste from History… lies over a dialog, and
+    afterwards the focus is in the field again. [GEN, rule 12]
+23. **v22 – Menu of a text field:** a right click in a text field opens Undo, Redo, Cut, Copy, Paste,
+    Delete and Select All; what cannot be done is grey, and a password is neither copied nor cut. The
+    caret goes to the click unless a selection is there. ↑, ↓ and Enter choose; every other key and a
+    press beside the menu close only the menu, never the dialog. [GEN]
 
 ## Acceptance criteria
 - **AK-1** Keystroke conversion; every menu action has a handler; v2: data export is in the menu,
@@ -290,6 +302,11 @@ reference.
   holds its three items (`menus::tests::zoom_ide_is_in_view_appearance`); the effects
   are declared (`security::tests::thirteenth_package_actions_declare_their_effects`); the item is
   carried out (`menu_bar::tests::every_menu_action_is_carried_out_somewhere`).
+- **AK-22 (v22, behaviour 22)** Window tests: with the connection dialog open, a password pasted from
+  the Edit menu is in the Password field and the editor behind is unchanged; no text item changes the
+  editor from a field, a button or a popup; Paste from History… fills the field.
+- **AK-23 (v22, behaviour 23)** Window test: a right click in the Password field and a click on Paste
+  fill it; Escape closes only the menu.
 
 ## Not offered (v11, v12)
 Functions that have a main-menu item in the open platform's groups or, by OBS-0041, in the reference, and that Ferris IDEA does not have. They get no menu item until an action exists; none is shown disabled.

@@ -1,0 +1,1 @@
+| SPEC-0059/AK-21 (v9.12, behaviour 5) | `WorkbenchView::{close_tab_asking, ask_to_close, drop_unsaved, close_active_tab}` | `crates/workbench/tests/it/close_tab_asks.rs::closing_an_unsaved_tab_asks`, `closing_an_unsaved_tab_asks_in_a_store_window` |

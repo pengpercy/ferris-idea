@@ -83,7 +83,7 @@ pub fn open(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
 }
 
 /// Creates `dir` and its missing parents owner-only (0700), and makes `dir` owner-only if it
-/// exists.
+/// exists. A folder of somebody else is refused; on Windows a link in its place too.
 pub fn create_dir_all(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {

@@ -20,6 +20,7 @@ use crate::context_menu::{self as model, MenuEntry};
 use crate::file_clipboard::FileClipboard;
 use crate::icon_images::icon;
 use crate::palette::Palette;
+use crate::semantics::{Annotated, AxAction, Effect, KeyDoes, Role, Semantics};
 
 /// Where a context menu was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,61 @@ enum PromptKind {
     NewLayout(Box<ferris_idea_ui::window_layouts::Arrangement>),
     /// A new name for this tool window layout (`SPEC-0333` behaviour 10).
     RenameLayout(String),
+}
+
+/// What the keys of the open menu do (`SPEC-0319` v15 behaviour 56f): Enter does what the item
+/// under the cursor does. The menu takes every key, wherever the focus is.
+fn menu_keys(menu: &OpenMenu) -> Semantics {
+    let sub = menu.sub.and_then(|s| match menu.entries.get(s) {
+        Some(MenuEntry::Sub(_, entries)) => Some(entries),
+        _ => None,
+    });
+    let at = match sub {
+        Some(entries) => menu.sub_cursor.and_then(|k| entries.get(k)),
+        None => menu.cursor.and_then(|i| menu.entries.get(i)),
+    };
+    let enter = match at {
+        Some(MenuEntry::Item(item)) if item.enabled => {
+            match model::item_effects(menu.place, &item.action) {
+                (_, Some(why)) => KeyDoes::Reserved(why),
+                (Some(effects), None) => KeyDoes::Effects(effects),
+                (None, None) => KeyDoes::Unknown,
+            }
+        }
+        _ => KeyDoes::Effects(vec![Effect::None]),
+    };
+    Semantics::new(Role::Menu)
+        .test_id("context-menu")
+        .focused(true)
+        .takes(
+            &["up", "down", "left", "right", "escape"],
+            KeyDoes::Effects(vec![Effect::None]),
+        )
+        .takes(&["enter"], enter)
+}
+
+/// What the keys of the name field do: Enter does what the prompt is for.
+fn prompt_keys(kind: &PromptKind, title: String) -> Semantics {
+    let enter = match kind {
+        PromptKind::BuildCommand(_) => vec![Effect::Run],
+        // Linking reads the module with its build tool.
+        PromptKind::LinkBuildFile => vec![Effect::Write, Effect::Run],
+        PromptKind::New(..)
+        | PromptKind::Rename(_)
+        | PromptKind::Paste { .. }
+        | PromptKind::ClassName { .. }
+        | PromptKind::NewLayout(_)
+        | PromptKind::RenameLayout(_) => vec![Effect::Write],
+    };
+    Semantics::new(Role::Dialog)
+        .name(title)
+        .test_id("name-prompt-keys")
+        .focused(true)
+        .takes(
+            &["up", "down", "tab", "escape"],
+            KeyDoes::Effects(vec![Effect::None]),
+        )
+        .takes(&["enter"], KeyDoes::Effects(enter))
 }
 
 /// The suggestions of the Execute field (`SPEC-0100` v3 behaviour 20).
@@ -302,6 +358,7 @@ impl WorkbenchView {
                     // A private tab offers nothing to the chat (`SPEC-0368` behaviour 12a).
                     ai: ai.enabled && !v.is_some_and(|v| v.is_private()),
                     lines: ferris_idea_ai::context::terminal_lines(ai.terminal_lines),
+                    room: self.room_view().is_some(),
                 })
             }
             MenuPlace::BuildTools => self.build_tools_menu(cx),
@@ -371,7 +428,7 @@ impl WorkbenchView {
     /// Gives the project tree the keyboard focus.
     pub fn focus_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tree = true;
-        window.focus(&self.tree_focus);
+        window.focus(&self.tree_focus, cx);
         cx.notify();
     }
 
@@ -463,12 +520,15 @@ impl WorkbenchView {
             MenuPlace::Editor => {
                 // The editor's items act on its caret and selection (Add to Watches, D2).
                 if let Some(e) = self.active_editor() {
-                    window.focus(&e.read(cx).focus());
+                    window.focus(&e.read(cx).focus(), cx);
                 }
                 self.menu_action(action, window, cx)
             }
             MenuPlace::Gutter | MenuPlace::Annotations => {
                 self.annotation_item(action, menu.line, window, cx)
+            }
+            MenuPlace::Terminal if action == model::SHARE_TERMINAL_IN_ROOM => {
+                self.share_terminal_in_room(window, cx);
             }
             MenuPlace::Terminal | MenuPlace::Run => {
                 self.ai_item(action, window, cx);
@@ -546,7 +606,7 @@ impl WorkbenchView {
             (model::DEBUG_COPY_STACK, _) => copy(view.read(cx).stack_text(), cx),
             (model::DEBUG_EVALUATE_ROW, Some((_, _, expression))) => {
                 view.update(cx, |v, cx| v.set_expression(&expression, cx));
-                window.focus(&view.read(cx).expression_focus(cx));
+                window.focus(&view.read(cx).expression_focus(cx), cx);
             }
             (model::DEBUG_WATCH_ROW, Some((_, _, expression))) => {
                 view.update(cx, |v, cx| v.add_watch(&expression, cx));
@@ -556,12 +616,12 @@ impl WorkbenchView {
             }
             ("XDebugger.SetValue", _) => {
                 if view.update(cx, |v, cx| v.start_set_value(cx)) {
-                    window.focus(&view.read(cx).expression_focus(cx));
+                    window.focus(&view.read(cx).expression_focus(cx), cx);
                 }
             }
             ("Debugger.MarkObject", _) => {
                 if view.update(cx, |v, cx| v.start_mark(cx)) {
-                    window.focus(&view.read(cx).expression_focus(cx));
+                    window.focus(&view.read(cx).expression_focus(cx), cx);
                 }
             }
             // SPEC-0091 v12 behaviours 30–34, SPEC-0146 v3.
@@ -573,7 +633,7 @@ impl WorkbenchView {
             }
             (model::DEBUG_RENDERER, _) => {
                 if view.update(cx, |v, cx| v.start_renderer(cx)) {
-                    window.focus(&view.read(cx).expression_focus(cx));
+                    window.focus(&view.read(cx).expression_focus(cx), cx);
                 }
             }
             (model::DEBUG_MUTE_RENDERERS, _) => {
@@ -799,7 +859,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let field = cx.new(EditorView::field);
-        window.focus(&field.read(cx).focus());
+        window.focus(&field.read(cx).focus(), cx);
         self.name_prompt = Some(NamePrompt {
             kind: PromptKind::New(kind, dir),
             field,
@@ -818,7 +878,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         let field = cx.new(EditorView::field);
-        window.focus(&field.read(cx).focus());
+        window.focus(&field.read(cx).focus(), cx);
         self.name_prompt = Some(NamePrompt {
             kind: PromptKind::ClassName { interface, place },
             field,
@@ -843,7 +903,7 @@ impl WorkbenchView {
             f.set_text(&name, cx);
             f.select_range(0..stem, cx);
         });
-        window.focus(&field.read(cx).focus());
+        window.focus(&field.read(cx).focus(), cx);
         self.name_prompt = Some(NamePrompt {
             kind: PromptKind::Rename(path),
             field,
@@ -872,7 +932,7 @@ impl WorkbenchView {
             let end = tool.chars().count();
             f.select_range(end..end, cx);
         });
-        window.focus(&field.read(cx).focus());
+        window.focus(&field.read(cx).focus(), cx);
         let files = ferris_idea_core::Workspace::open(&self.root)
             .and_then(|w| w.files())
             .unwrap_or_default();
@@ -900,7 +960,7 @@ impl WorkbenchView {
             let end = start.chars().count();
             f.select_range(end..end, cx);
         });
-        window.focus(&field.read(cx).focus());
+        window.focus(&field.read(cx).focus(), cx);
         self.name_prompt = Some(NamePrompt {
             kind: PromptKind::LinkBuildFile,
             field,
@@ -944,7 +1004,7 @@ impl WorkbenchView {
         field.update(cx, |f, cx| {
             f.set_text_selected(start, cx);
         });
-        window.focus(&field.read(cx).focus());
+        window.focus(&field.read(cx).focus(), cx);
         self.name_prompt = Some(NamePrompt {
             kind,
             field,
@@ -1043,7 +1103,7 @@ impl WorkbenchView {
                 // The layout actions come from the menu bar, not from the tree.
                 self.focus_active(window, cx);
             } else {
-                window.focus(&self.tree_focus);
+                window.focus(&self.tree_focus, cx);
             }
             cx.notify();
             return;
@@ -1094,7 +1154,7 @@ impl WorkbenchView {
             match view.update(cx, |v, cx| v.link(&name, cx)) {
                 Ok(()) => {
                     self.name_prompt = None;
-                    window.focus(&view.read(cx).focus());
+                    window.focus(&view.read(cx).focus(), cx);
                 }
                 Err(e) => {
                     if let Some(prompt) = self.name_prompt.as_mut() {
@@ -1238,7 +1298,7 @@ impl WorkbenchView {
             }
             self.focus_active(window, cx);
         } else {
-            window.focus(&self.tree_focus);
+            window.focus(&self.tree_focus, cx);
         }
         cx.notify();
     }
@@ -1408,7 +1468,7 @@ impl WorkbenchView {
             f.set_text(&proposed, cx);
             f.select_range(0..stem, cx);
         });
-        window.focus(&field.read(cx).focus());
+        window.focus(&field.read(cx).focus(), cx);
         self.name_prompt = Some(NamePrompt {
             kind: PromptKind::Paste {
                 from: from.to_path_buf(),
@@ -1588,7 +1648,7 @@ impl WorkbenchView {
             .collect();
         self.tree.reveal_all(&in_tree);
         self.scroll_tree_to_selection();
-        window.focus(&self.tree_focus);
+        window.focus(&self.tree_focus, cx);
         cx.notify();
     }
 
@@ -1779,7 +1839,7 @@ impl WorkbenchView {
             self.relist(&deleted);
             self.tree = self.tree.reloaded();
         }
-        window.focus(&self.tree_focus);
+        window.focus(&self.tree_focus, cx);
         cx.notify();
     }
 
@@ -1927,7 +1987,11 @@ impl WorkbenchView {
                     gpui::anchored()
                         .position(menu.at)
                         .snap_to_window_with_margin(px(4.))
-                        .child(self.menu_frame(menu, flip, cx)),
+                        .child(
+                            div()
+                                .semantics(menu_keys(menu))
+                                .child(self.menu_frame(menu, flip, cx)),
+                        ),
                 )
                 .with_priority(2)
                 .into_any_element(),
@@ -1968,9 +2032,9 @@ impl WorkbenchView {
                 MenuEntry::Sub(_, entries) if menu.sub == Some(i) => {
                     let frame = div().absolute().top(px(-6.));
                     let (frame, corner) = if flip {
-                        (frame.left(px(0.)), gpui::Corner::TopRight)
+                        (frame.left(px(0.)), gpui::Anchor::TopRight)
                     } else {
-                        (frame.left(gpui::relative(1.)), gpui::Corner::TopLeft)
+                        (frame.left(gpui::relative(1.)), gpui::Anchor::TopLeft)
                     };
                     // Anchored, so a submenu near the window's bottom moves up into the window
                     // instead of being cut off (SPEC-0275 v9; the Git submenu showed two rows).
@@ -2002,6 +2066,13 @@ impl WorkbenchView {
                 .min_w(px(MENU_WIDTH))
                 .flex()
                 .flex_col()
+                .relative()
+                // The first of its children, so that the others are in it.
+                .semantics(
+                    Semantics::new(Role::Menu)
+                        .name("Context menu")
+                        .test_id("context-menu"),
+                )
                 .children(entries),
         )
     }
@@ -2057,6 +2128,26 @@ impl WorkbenchView {
                 crate::metrics::menu_item(id, selected && item.enabled)
                     .relative()
                     .children(crate::hit_targets::mark(format!("menu-{}", item.label)))
+                    .semantics({
+                        let mut sem = Semantics::new(Role::MenuItem)
+                            .name(item.label.clone())
+                            .test_id(format!("menu-{}", item.label))
+                            .enabled(item.enabled)
+                            .action(AxAction::Click);
+                        if gutter {
+                            sem = sem.checked(item.checked);
+                        }
+                        if let Some(place) = self.context_menu.as_ref().map(|m| m.place) {
+                            let (effects, reserved) = model::item_effects(place, &item.action);
+                            if let Some(effects) = effects {
+                                sem = sem.effects(&effects);
+                            }
+                            if let Some(reserved) = reserved {
+                                sem = sem.reserved(reserved);
+                            }
+                        }
+                        sem
+                    })
                     .gap_4()
                     .when(!item.enabled, |d| d.text_color(c(p.ui_dim)))
                     // A switch that is on (SPEC-0100 v3 behaviour 18), in a column of its own so
@@ -2089,6 +2180,16 @@ impl WorkbenchView {
             MenuEntry::Sub(label, _) => crate::metrics::menu_item(id, selected)
                 .relative()
                 .children(crate::hit_targets::mark(format!("menu-{label}")))
+                .semantics(
+                    Semantics::new(Role::MenuItem)
+                        .name(label.clone())
+                        .test_id(format!("menu-{label}"))
+                        .expanded(
+                            top && self.context_menu.as_ref().is_some_and(|m| m.sub == Some(i)),
+                        )
+                        .action(AxAction::Click)
+                        .effects(&[Effect::None]),
+                )
                 .gap_4()
                 .when(gutter, |d| d.child(div().w(px(12.)).flex_none()))
                 .child(div().flex_1().child(label.clone()))
@@ -2153,6 +2254,10 @@ impl WorkbenchView {
         self.popup("name-prompt").child(
             div()
                 .occlude()
+                .semantics(prompt_keys(
+                    &prompt.kind,
+                    prompt_title(&prompt.kind, &self.root),
+                ))
                 .w(px(380.))
                 .p_3()
                 .flex()
@@ -2205,7 +2310,7 @@ impl WorkbenchView {
                                         cx.stop_propagation();
                                         this.take_suggestion(i, cx);
                                         if let Some(p) = &this.name_prompt {
-                                            window.focus(&p.field.read(cx).focus());
+                                            window.focus(&p.field.read(cx).focus(), cx);
                                         }
                                     },
                                 ))
@@ -2221,9 +2326,27 @@ impl WorkbenchView {
 
     fn delete_frame(&self, plans: &[DeletePlan], cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::current();
+        let question = file_ops::delete_question(plans);
+        let button = |label: &str, id: &str, effect| {
+            Semantics::new(Role::Button)
+                .name(label)
+                .test_id(id)
+                .action(AxAction::Click)
+                .effects(&[effect])
+        };
         self.popup("delete-confirm").child(
             div()
                 .occlude()
+                .semantics(
+                    Semantics::new(Role::AlertDialog)
+                        .name(question.clone())
+                        .description("Deleted files stay in Local History.")
+                        .test_id("delete-confirm")
+                        .modal()
+                        .focused(true)
+                        .takes(&["enter"], KeyDoes::Effects(vec![Effect::Write]))
+                        .takes(&["escape"], KeyDoes::Effects(vec![Effect::None])),
+                )
                 .w(px(400.))
                 .p_3()
                 .flex()
@@ -2239,11 +2362,7 @@ impl WorkbenchView {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Delete"),
                 )
-                .child(
-                    div()
-                        .whitespace_normal()
-                        .child(file_ops::delete_question(plans)),
-                )
+                .child(div().whitespace_normal().child(question))
                 .child(
                     div()
                         .text_color(c(p.ui_dim))
@@ -2255,18 +2374,18 @@ impl WorkbenchView {
                         .justify_end()
                         .gap_2()
                         .child(
-                            crate::metrics::button("delete-cancel", "Cancel", false).on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
+                            crate::metrics::button("delete-cancel", "Cancel", false)
+                                .semantics(button("Cancel", "delete-cancel", Effect::None))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.finish_delete(false, window, cx)
-                                }),
-                            ),
+                                })),
                         )
                         .child(
-                            crate::metrics::button("delete-ok", "Delete", true).on_click(
-                                cx.listener(|this, _: &ClickEvent, window, cx| {
+                            crate::metrics::button("delete-ok", "Delete", true)
+                                .semantics(button("Delete", "delete-ok", Effect::Write))
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                     this.finish_delete(true, window, cx)
-                                }),
-                            ),
+                                })),
                         ),
                 ),
         )
@@ -2282,7 +2401,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) {
         self.tree.secondary_click(id);
-        window.focus(&self.tree_focus);
+        window.focus(&self.tree_focus, cx);
         // An extra node or a library has no file menu (SPEC-0061 v4 behaviour 16).
         if self.tree.is_virtual(id) {
             cx.notify();
@@ -2313,7 +2432,7 @@ impl WorkbenchView {
                 } else {
                     MenuPlace::Gutter
                 };
-                window.focus(&editor.read(cx).focus());
+                window.focus(&editor.read(cx).focus(), cx);
                 let path = self.active_path();
                 self.open_context_menu_at_line(place, path, column_line, e.position, cx);
                 return;
@@ -2321,7 +2440,7 @@ impl WorkbenchView {
         }
         if let Some(editor) = self.active_editor() {
             editor.update(cx, |ed, cx| ed.caret_for_menu(e.position, cx));
-            window.focus(&editor.read(cx).focus());
+            window.focus(&editor.read(cx).focus(), cx);
         }
         self.open_context_menu(MenuPlace::Editor, self.active_path(), e.position, cx);
     }

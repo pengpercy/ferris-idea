@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
+use ferris_idea_core::beneath::{self, Entry};
 use ferris_idea_core::{hump_match, hump_words_match, rank};
 use ferris_idea_ui::keymap::Keymap;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,13 @@ fn cache() -> &'static Mutex<DefinitionCache> {
     CACHE.get_or_init(Mutex::default)
 }
 
+/// The text of the file `relative` of the project at `root` (canonical), never of one that a link leads
+/// to outside of it; `None` for a file that is too large for symbols or no UTF-8.
+fn source(root: &Path, relative: &Path) -> Option<String> {
+    let (_, bytes) = beneath::read_file(root, relative, MAX_SYMBOL_FILE).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
 /// The definitions of each of `files` (`None` for files without a grammar, too large or
 /// unreadable). Files unchanged since an earlier query come from the cache; the others are parsed
 /// on all cores. Stops early when `cancel` is set.
@@ -46,14 +54,19 @@ fn definitions(
         let cache = cache().lock().unwrap_or_else(|e| e.into_inner());
         for (i, f) in files.iter().enumerate() {
             let full = root.join(f);
-            let Ok(meta) = std::fs::metadata(&full) else {
-                continue;
-            };
-            let Some(language) = LanguageId::detect(f).filter(|_| meta.len() <= MAX_SYMBOL_FILE)
+            // A link or pipe that a program put in the file's place is no source (`SPEC-0386`
+            // behaviour 48).
+            let Some(meta) = Entry::inside(root, f, false)
+                .and_then(|e| e.stat())
+                .ok()
+                .filter(|m| m.regular && m.len <= MAX_SYMBOL_FILE)
             else {
                 continue;
             };
-            let stamp = (meta.len(), meta.modified().ok());
+            let Some(language) = LanguageId::detect(f) else {
+                continue;
+            };
+            let stamp = (meta.len, meta.modified);
             match cache.get(&full) {
                 Some((s, d)) if *s == stamp => out[i] = Some(d.clone()),
                 _ => {
@@ -75,7 +88,7 @@ fn definitions(
                         if cancelled() {
                             break;
                         }
-                        let Ok(text) = std::fs::read_to_string(full) else {
+                        let Some(text) = files.get(*i).and_then(|f| source(root, f)) else {
                             continue;
                         };
                         let Ok(doc) = SyntaxDocument::new(*language, *tsx, &text) else {
@@ -317,6 +330,8 @@ pub const UNBOUND_ACTIONS: &[&str] = &[
     "Terminal.SplitVertically",
     "Terminal.SplitHorizontally",
     "Terminal.RenameSession",
+    // Share Terminal in Room… (SPEC-0323 v29 behaviour 114).
+    "Terminal.ShareInRoom",
     "Console.Open",
     "Sql.ChooseDataSource",
     "Sql.AskAgainForUnsafeChanges",
@@ -1218,19 +1233,6 @@ fn class_like(kind: &str) -> bool {
     )
 }
 
-/// Reads a file for the text category: `None` for binary files and files over 10 MiB.
-fn text_of(full: &Path) -> Option<String> {
-    let meta = std::fs::metadata(full).ok()?;
-    if meta.len() > ferris_idea_core::MAX_SEARCH_BYTES {
-        return None;
-    }
-    let bytes = std::fs::read(full).ok()?;
-    if bytes[..bytes.len().min(8192)].contains(&0) {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 /// Searches the sources' files and actions for `query`, at most `limit` per category.
 /// Stops early and returns what it has when `cancel` is set (a newer query replaced this one).
 pub fn search_everywhere(
@@ -1380,7 +1382,7 @@ pub fn search_everywhere(
                 }
                 let text = texts
                     .entry(h.path.clone())
-                    .or_insert_with(|| std::fs::read_to_string(root.join(&h.path)).ok());
+                    .or_insert_with(|| source(root, Path::new(&h.path)));
                 if let Some(line) = text.as_deref().and_then(|t| t.lines().nth(h.line)) {
                     h.params = params_of(line, &h.name, Path::new(&h.path));
                 }
@@ -1500,7 +1502,7 @@ fn search_text(
         if out.len() >= limit || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             break;
         }
-        let Some(text) = text_of(&root.join(f)) else {
+        let Some(text) = ferris_idea_core::searchable_text_below(root, f) else {
             continue;
         };
         let mut last_line = None;

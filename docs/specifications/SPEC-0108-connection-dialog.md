@@ -1,6 +1,6 @@
 # SPEC-0108: Connection dialog
 
-- **Version:** 14 · **Date:** 2026-12-04 (v14: a SQLite or DuckDB connection is saved without an SSL mode, behaviour 24, AK-27; found while writing the documentation site); 2026-11-17 (v13: Create File makes the empty SQLite or DuckDB database only when asked, in the dialog and as `create_file` of `save_connection`, agents only inside the workspace, behaviour 23, AK-24 to AK-26 — OBS-0083 L8, rule 12); 2026-11-17 (v12: a MariaDB server's version is its number, without the product's name
+- **Version:** 16 · **Date:** 2026-12-25 (v16: the warning of a weaker SSL mode wraps, the saved connection has the cursor, behaviours 27 and 28, AK-30 and AK-31); 2026-12-24 (v15: every button and checkbox of the dialog is used with the keyboard alone, behaviour 25, AK-28; in a low window the space above the dialog gives way, behaviour 26, AK-29); 2026-12-04 (v14: a SQLite or DuckDB connection is saved without an SSL mode, behaviour 24, AK-27; found while writing the documentation site); 2026-11-17 (v13: Create File makes the empty SQLite or DuckDB database only when asked, in the dialog and as `create_file` of `save_connection`, agents only inside the workspace, behaviour 23, AK-24 to AK-26 — OBS-0083 L8, rule 12); 2026-11-17 (v12: a MariaDB server's version is its number, without the product's name
   and build suffix the server appends, behaviour 22, AK-23 — OBS-0076 C2); 2026-11-16 (v11: `test_connection` and `remove_connection` take the connection as `connection` too, behaviour 21, AK-22, OBS-0071 G6); 2026-11-14 (v10: the result of a test has its area from the start, so the buttons stay where they are, behaviour 20, AK-21; second window check of 2026-11-14; v9: the SSL button goes to the stricter modes first, a changed form marks the test result outdated, the labels keep to one line, behaviours 17 to 19); 2026-11-13 (v8: testing a SQLite file reads it and names what is wrong with it in
   words — not a database, locked, not readable, a folder; a relative file is found from the workspace; v7 2026-11-12: the SSH tunnel counts as open once ssh reports its listening socket, not when it names the forward, found by the server CI; v6: a long value stays inside its field; v5: the tunnel comes from the one start point of `ssh`, every
   jump host with the post-quantum key exchange, ADR-0025 v5; v4: pages General, SSH/SSL and Options; SSH tunnel through the
@@ -26,8 +26,8 @@ The user adds, changes, tests and removes database connections in the window ins
 
 ## Behaviour
 1. **Opening:** in the Database tool window "+" or ⌘N (Ctrl+N) opens the dialog for a new connection,
-   "✎" or F4 for the selected one. Tab and Shift+Tab move between the fields, Enter saves, Escape
-   closes without saving. [GEN]
+   "✎" or F4 for the selected one. Tab and Shift+Tab move between the fields (v15: and the buttons,
+   behaviour 25), Enter saves, Escape closes without saving. [GEN]
 2. **Fields:** database system (PostgreSQL, MySQL, SQLite), name, and for servers host (default
    `localhost`), port (empty means the system's default), database, user and password, for SQLite the
    database file; SSL mode (`disable`, `prefer`, `require`, `verify-full`) and read-only. [GEN,
@@ -187,6 +187,24 @@ The user adds, changes, tests and removes database connections in the window ins
     with `save_connection`, is written to `connections.toml` without `ssl` (before: `ssl = "prefer"`):
     a file has no transport to secure, and the key suggested otherwise. A hand-written `ssl` of such a
     connection is ignored when it is read. Server connections keep their mode. [GEN]
+25. **v15 – Keyboard alone:** Tab and Shift+Tab also stop at every button, link and checkbox that is
+    shown, in the order they are seen: system, its links, the pages, the fields, colour, SSL mode,
+    Read-only, "Use verify-full", Copy, Test Connection, Create File, the problem report, Cancel and
+    Save; after the last one Tab goes on with the first. The one with the focus has a frame.
+    - Space presses it, Enter too; on a checkbox Enter saves, as in a field. A held key presses once,
+      so nothing runs through the SSL modes unseen.
+    - Choosing a page puts the focus into its first field.
+    - A click does not take the focus from the field: Enter still saves after it and never presses the
+      button that was clicked last.
+    - Where the focused button goes away, the keys stay with the dialog.
+    [GEN, rule 12]
+26. **v15 – A low window:** the dialog stands 60 px below the toolbar; where the window is too low for
+    that, this space gives way first, so Test Connection, Cancel and Save are not cut off. [GEN]
+27. **v16 – SSL warning:** the text of the warning (SPEC-0016 behaviour 16) wraps inside the dialog, so
+    "Use verify-full" beside it is always seen, with its frame while it has the focus. [GEN]
+28. **v16 – After saving** the Database window has the focus and the saved connection or store is its
+    selected row. Where it is not shown (the window is closed or filtered), the focus goes back to the
+    editor or the project tree. [GEN]
 
 ## Acceptance criteria
 - **AK-1** Form to profile and back; port, host and name checks; SQLite drops server fields and
@@ -283,6 +301,16 @@ The user adds, changes, tests and removes database connections in the window ins
 - **AK-27 (v14, behaviour 24)** Unit test `profile::tests::save_and_load_keep_fields_atomically`: a
   PostgreSQL and a SQLite connection saved together come back equal; the file names an SSL mode once,
   for the server connection.
+- **AK-28 (v15, behaviour 25)** Window test
+  `nosql_stores_window.rs::the_connection_dialog_is_used_with_keys_alone`: a Redis connection is
+  chosen, filled in, set to another SSL mode and to read-only, tested and saved without the mouse;
+  Tab comes back to where it began; after a click on Read-only Enter saves.
+- **AK-29 (v15, behaviour 26)** Window test
+  `nosql_stores_window.rs::the_buttons_of_the_dialog_are_reached_in_a_low_window`.
+- **AK-30 (v16, behaviour 27)** Window test: with SSL `prefer` the button "Use verify-full" ends left of
+  the dialog's right edge.
+- **AK-31 (v16, behaviour 28)** Window test: after Save the new store is selected and the Database
+  window has the focus.
 
 ## Out of scope
 Driver properties, other database systems (F-060), importing data sources of the reference, a choice of

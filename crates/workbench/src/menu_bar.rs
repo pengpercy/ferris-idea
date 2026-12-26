@@ -9,7 +9,7 @@
 use ferris_idea_ui::keymap::{Keystroke, Modifier, Shortcut};
 pub use ferris_idea_ui::menus::{Entry, MENUS, menu_actions};
 use ferris_idea_ui::window_layouts::MenuItem as LayoutItem;
-use gpui::{App, KeyBinding, Menu, MenuItem, SystemMenuType};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, SystemMenuType};
 
 /// Runs a keymap action by id (sent by a menu item).
 #[derive(Clone, PartialEq, Debug, gpui::Action)]
@@ -223,6 +223,7 @@ fn layout_items(entries: &[LayoutItem]) -> Vec<MenuItem> {
             LayoutItem::Sub { label, items } => MenuItem::submenu(Menu {
                 name: label.clone().into(),
                 items: layout_items(items),
+                disabled: false,
             }),
         })
         .collect()
@@ -242,11 +243,13 @@ fn items(entries: &[Entry], layouts: &[LayoutItem], titles: &UndoTitles) -> Vec<
                 MenuItem::submenu(Menu {
                     name: (*name).into(),
                     items: layout_items(layouts),
+                    disabled: false,
                 })
             }
             Entry::Sub(name, sub) => MenuItem::submenu(Menu {
                 name: (*name).into(),
                 items: items(sub, layouts, titles),
+                disabled: false,
             }),
         })
         .collect()
@@ -256,6 +259,7 @@ fn items(entries: &[Entry], layouts: &[LayoutItem], titles: &UndoTitles) -> Vec<
 fn app_menu() -> Menu {
     Menu {
         name: "Ferris IDEA".into(),
+        disabled: false,
         items: vec![
             // D62 (hand test 205): name and version, as every macOS application shows them.
             MenuItem::action("About Ferris IDEA", IdeAction { id: "About".into() }),
@@ -316,14 +320,17 @@ pub fn install(cx: &mut App) {
     cx.clear_key_bindings();
     let mut bindings = Vec::new();
     let mapper = cx.keyboard_mapper().clone();
+    let menu_only = KeyBindingContextPredicate::parse(MENU_ONLY)
+        .ok()
+        .map(std::rc::Rc::new);
     for id in std::iter::once("ShowSettings").chain(menu_actions()) {
         if let Some(keys) = menu_shortcut(id) {
             let keys = localized_keys(&keys, mapper.get_key_equivalents());
-            bindings.push(KeyBinding::new(
-                &keys,
-                IdeAction { id: id.to_owned() },
-                Some(MENU_ONLY),
-            ));
+            let action = Box::new(IdeAction { id: id.to_owned() });
+            match KeyBinding::load(&keys, action, menu_only.clone(), false, None, cx) {
+                Ok(binding) => bindings.push(binding),
+                Err(e) => eprintln!("error: no menu shortcut for {id}: {e}"),
+            }
         }
     }
     if !cx.has_global::<FollowsLayout>() {
@@ -356,6 +363,7 @@ fn set_menus(cx: &mut App) {
     menus.extend(MENUS.iter().map(|(name, entries)| Menu {
         name: (*name).into(),
         items: items(entries, &layouts, &titles),
+        disabled: false,
     }));
     cx.set_menus(menus);
 }
@@ -710,7 +718,8 @@ mod tests {
             "a US layout keeps it"
         );
         // The localized label is a binding the toolkit takes.
-        assert!(gpui::Keystroke::parse(&shown("Back")).is_ok());
+        let mac_key = gpui::Keystroke::parse_with_os(&shown("Back"), gpui::OperatingSystem::Mac);
+        assert!(mac_key.is_ok());
         // ⌘Ö and ⌘Ä pressed on the German layout reach Back and Forward.
         for (key, id) in [("ö", "Back"), ("ä", "Forward")] {
             let strokes = EventStrokes::of(key, false, false, false, true, Some(&german));
