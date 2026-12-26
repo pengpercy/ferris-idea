@@ -15,9 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: private, crates: "-p ferris-idea-win-acl -p ferris-idea-session" }
-          - { name: base, crates: "-p ferris-idea-core -p ferris-idea-terminal -p ferris-idea-remote -p ferris-idea-vcs" }
-          - { name: hosts, crates: "-p ferris-idea-languages -p ferris-idea-host" }
+          - { name: terminal, crates: "-p ferris-idea-terminal -p ferris-idea-core" }
+          - { name: vcs, crates: "-p ferris-idea-vcs" }
+          - { name: mcp, crates: "-p ferris-idea-mcp" }
     steps:
       - run: |
           git config --global core.autocrlf false
