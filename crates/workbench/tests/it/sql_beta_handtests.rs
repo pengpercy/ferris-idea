@@ -126,7 +126,7 @@ static PG: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn paint(cx: &mut VisualTestContext) {
     for _ in 0..2 {
         cx.run_until_parked();
-        cx.update(|window, cx| window.draw(cx).clear());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
     }
 }
 

@@ -228,7 +228,7 @@ fn git_shim(azure: bool) -> Option<PathBuf> {
 pub(crate) fn git_ssh_command_with(setting: bool, policy: KexPolicy) -> String {
     match git_shim(azure_exception_active(setting, policy)) {
         Some(shim) => crate::ssh::quote(&shim.display().to_string()),
-        None => crate::pq::strict_git_ssh_command(),
+        None => crate::pq::strict_git_ssh_command("ssh"),
     }
 }
 
@@ -598,7 +598,7 @@ mod tests {
 
     #[test]
     fn the_command_is_a_stand_in_or_strict_and_pinned() {
-        let strict = crate::pq::strict_git_ssh_command();
+        let strict = crate::pq::strict_git_ssh_command("ssh");
         assert!(strict.starts_with("ssh -o BatchMode=yes "), "{strict}");
         assert!(strict.ends_with(" -o ProxyCommand=none"), "{strict}");
         let off = git_ssh_command_with(false, KexPolicy::Hybrid);

@@ -187,7 +187,7 @@ fn status(bench: &Bench, cx: &mut VisualTestContext) -> String {
 /// Presses a chord as the macOS application does: the window's key dispatch first; a chord
 /// nothing there took goes to the menu bar, whose key equivalent carries out `action`. Returns
 /// whether the window took it.
-fn chord(bench: &Bench, cx: &mut VisualTestContext, keystroke: &str, action: &str) -> bool {
+fn chord(bench: &Bench, cx: &mut VisualTestContext, keystroke: &'static str, action: &str) -> bool {
     let key = gpui::Keystroke::parse(keystroke).unwrap();
     let taken = cx.update(|window, cx| window.dispatch_keystroke(key, cx));
     cx.run_until_parked();
@@ -554,14 +554,14 @@ fn undo_reaches_both_views_of_a_file_and_no_other_file(cx: &mut TestAppContext) 
     let edited = "one two\nthree\nfour!!\n".to_owned();
     assert_eq!(both(cx), Some((edited.clone(), edited.clone())));
     // ⌘Z in the first view takes it back in both; its caret goes to the place of the edit.
-    main.update_in(cx, |e, window, _| window.focus(&e.focus()));
+    main.update_in(cx, |e, window, cx| window.focus(&e.focus(), cx));
     cx.run_until_parked();
     keys(cx, "cmd-z");
     assert_eq!(both(cx), Some((LINES.to_owned(), LINES.to_owned())));
     assert_eq!(marked(&main, cx), "one two\nthree\nfour|\n");
     assert!(!modified(&main, cx) && !modified(&split, cx));
     // ⇧⌘Z in the second view makes it again in both.
-    split.update_in(cx, |e, window, _| window.focus(&e.focus()));
+    split.update_in(cx, |e, window, cx| window.focus(&e.focus(), cx));
     cx.run_until_parked();
     keys(cx, "cmd-shift-z");
     assert_eq!(both(cx), Some((edited.clone(), edited)));
@@ -634,7 +634,7 @@ fn undo_in_a_text_input_leaves_the_editor_alone(cx: &mut TestAppContext) {
         .read_with(cx, |b, _| b.commit_view())
         .expect("the Commit tool window is open");
     let field = commit.read_with(cx, |v, _| v.message_field());
-    field.update_in(cx, |f, window, _| window.focus(&f.focus()));
+    field.update_in(cx, |f, window, cx| window.focus(&f.focus(), cx));
     cx.run_until_parked();
     typed(cx, "Fix the cart");
     assert_eq!(text(&field, cx), "Fix the cart");

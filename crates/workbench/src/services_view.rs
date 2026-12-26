@@ -2,6 +2,12 @@
 //! grid per result set — kept while pinned — and the table data editors opened from the Database
 //! tool window (`SPEC-0190`), with copying and exporting (`SPEC-0021` v2).
 
+#[path = "services_store.rs"]
+mod store;
+#[path = "services_store_change.rs"]
+mod store_change;
+pub use store::{StorePage, StoreView};
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -49,6 +55,21 @@ const DIAGRAM_MARGIN: (f32, f32) = (12., 4.);
 pub enum ServicesEvent {
     /// Hide the tool window.
     Hide,
+    /// Read page `page` of the documents in tab `id` (`SPEC-0310` behaviour 13).
+    StorePage {
+        /// The tab, see [`StorePage::id`].
+        id: u64,
+        /// The page, from 0.
+        page: usize,
+    },
+    /// Write this change of the document or key in tab `id`; a person saw it (`SPEC-0310`
+    /// behaviour 16).
+    StoreChange {
+        /// The tab, see [`StorePage::id`].
+        id: u64,
+        /// The change.
+        change: Box<ferris_idea_nosql::StoreChange>,
+    },
     /// Forward this port of the remote project's host (`SPEC-0318` v5 behaviour 42).
     ForwardPort(u16),
     /// Stop this forward.
@@ -117,6 +138,8 @@ pub struct ConsoleRun {
     pub response: Option<String>,
     /// Per result, whether and how its rows can be edited (`SPEC-0107`).
     pub edits: Vec<Option<GridEdits>>,
+    /// Per result, the documents it shows when a store sent them (`SPEC-0310` behaviour 13).
+    pub documents: Vec<Option<StorePage>>,
     /// A query plan, shown in a "Plan" tab (`SPEC-0110`).
     pub plan: Option<ferris_idea_database::Plan>,
     /// A schema comparison, shown in a "Schema Diff" tab (`SPEC-0110`).
@@ -187,6 +210,8 @@ struct TabInfo {
     title: String,
     pinned: bool,
     table: Option<TableTab>,
+    /// Documents of a store instead of rows of a table (`SPEC-0310` behaviour 13).
+    store: Option<StorePage>,
     /// The file and statement a console result came from (`SPEC-0190` v7 behaviour 1).
     origin: Option<crate::sql_console_model::TabOrigin>,
     /// Column widths set by dragging a header edge; `None` fits the content (`SPEC-0099` v2
@@ -198,6 +223,14 @@ struct TabInfo {
     view: ferris_idea_database::grid::ResultView,
     /// Rows expanded in the tree view, by position on the page.
     tree_open: std::collections::BTreeSet<usize>,
+}
+
+impl TabInfo {
+    /// Whether another run leaves the tab: it is pinned, or was opened from the Database window.
+    fn lasting(&self) -> bool {
+        let opened = self.store.as_ref().is_some_and(|s| s.view.is_some());
+        self.pinned || self.table.is_some() || opened
+    }
 }
 
 /// How a result tab looked: view, transposition and column widths, carried over when the same
@@ -344,6 +377,10 @@ pub struct ServicesView {
     selection: Option<Selection>,
     /// The field over the selected cell while it is edited.
     cell: Entity<EditorView>,
+    /// The change of a store's value that is typed or shown (`SPEC-0310` behaviour 16).
+    ask: Option<store_change::StoreAsk>,
+    /// What the note says after the tab was read again.
+    note_after_read: Option<String>,
     editing: bool,
     /// Why an edit was refused or how a submit went.
     note: Option<String>,
@@ -437,6 +474,8 @@ impl ServicesView {
             edits: Vec::new(),
             selection: None,
             cell: cx.new(EditorView::field),
+            ask: None,
+            note_after_read: None,
             editing: false,
             note: None,
             side: None,
@@ -572,6 +611,9 @@ impl ServicesView {
         let Some(i) = self.shown_index() else {
             return String::new();
         };
+        if let Some(s) = &self.infos[i].store {
+            return s.text();
+        }
         let page = self.page_values(i);
         let owned: Vec<Vec<Option<String>>> = page.iter().map(|r| r.to_vec()).collect();
         let numeric =
@@ -621,7 +663,7 @@ impl ServicesView {
                 self.value_field.update(cx, |f, cx| f.set_text(&text, cx));
                 self.value_editing = true;
                 self.side = Some(SideView::Value);
-                window.focus(&self.value_field.read(cx).focus());
+                window.focus(&self.value_field.read(cx).focus(), cx);
             }
             _ => self.note = Some(self.read_only_note(i)),
         }
@@ -639,7 +681,7 @@ impl ServicesView {
             let text = self.value_field.read(cx).state.buffer.text();
             self.set_value(Some(text), cx);
         }
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -685,7 +727,7 @@ impl ServicesView {
     }
 
     /// Selects tab `i` and puts the result's filter (or `WHERE`/`ORDER BY`) into the fields.
-    fn select_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+    pub fn select_tab(&mut self, i: usize, cx: &mut Context<Self>) {
         if self.tab != i {
             self.selection = None;
             self.editing = false;
@@ -754,6 +796,10 @@ impl ServicesView {
         let Some(i) = self.shown_index() else {
             return;
         };
+        if self.infos[i].store.is_some() {
+            self.turn_store_page(i, delta, cx);
+            return;
+        }
         let size = self.table_size(i);
         if let Some(t) = self.infos[i].table.as_mut() {
             let last = page_count(t.total, size) as i64 - 1;
@@ -912,6 +958,9 @@ impl ServicesView {
     }
 
     fn label(&self, i: usize) -> String {
+        if let Some(s) = &self.infos[i].store {
+            return s.label();
+        }
         match &self.infos[i].table {
             Some(t) => table_label(
                 t.total,
@@ -1166,7 +1215,7 @@ impl ServicesView {
             .infos
             .iter()
             .map(|t| OldTab {
-                kept: t.pinned || t.table.is_some(),
+                kept: t.lasting(),
                 origin: t.origin.clone(),
             })
             .collect();
@@ -1210,6 +1259,8 @@ impl ServicesView {
             .collect();
         let mut edits = run.edits;
         edits.resize_with(added, || None);
+        let mut documents = run.documents;
+        documents.resize_with(added, || None);
         let mut new: Vec<Option<(ResultSet, Option<GridEdits>)>> =
             run.results.into_iter().zip(edits).map(Some).collect();
         let mut fresh = Vec::new();
@@ -1244,6 +1295,7 @@ impl ServicesView {
                         )
                     });
                     let mut info = TabInfo {
+                        store: self.numbered(documents[j].take()),
                         origin: origins[j].clone(),
                         ..TabInfo::default()
                     };
@@ -1263,11 +1315,7 @@ impl ServicesView {
         }
         // Unpinned console results are numbered in their order (v7 behaviour 1).
         let mut n = 0;
-        for info in self
-            .infos
-            .iter_mut()
-            .filter(|t| !t.pinned && t.table.is_none())
-        {
+        for info in self.infos.iter_mut().filter(|t| !t.lasting()) {
             n += 1;
             info.title = format!("Result {n}");
         }
@@ -1715,6 +1763,9 @@ impl ServicesView {
 
     /// Starts editing the selected cell: the field takes its current text (behaviour 2).
     pub fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_store_edit(window, cx) {
+            return;
+        }
         let (Some(i), Some((row, col))) = (self.shown_index(), self.cursor()) else {
             return;
         };
@@ -1735,7 +1786,7 @@ impl ServicesView {
                     f.select_range(end..end, cx);
                 });
                 self.editing = true;
-                window.focus(&self.cell.read(cx).focus());
+                window.focus(&self.cell.read(cx).focus(), cx);
             }
         }
         cx.notify();
@@ -1761,8 +1812,10 @@ impl ServicesView {
         }
         self.editing = false;
         let text = self.cell.read(cx).state.buffer.text();
-        self.set_value(Some(text), cx);
-        window.focus(&self.focus);
+        if !self.plan_cell(&text, cx) {
+            self.set_value(Some(text), cx);
+        }
+        window.focus(&self.focus, cx);
     }
 
     /// Sets the selected cell to NULL (behaviour 2).
@@ -2424,7 +2477,7 @@ impl ServicesView {
             running: false,
         });
         self.copy_menu = false;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -2625,7 +2678,7 @@ impl ServicesView {
         if in_clause {
             match key {
                 "enter" => self.apply_clauses(cx),
-                "escape" => window.focus(&self.focus),
+                "escape" => window.focus(&self.focus, cx),
                 _ => return,
             }
             cx.stop_propagation();
@@ -2658,6 +2711,10 @@ impl ServicesView {
             cx.stop_propagation();
             return;
         }
+        if self.on_ask_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         if !self.editing {
             return;
         }
@@ -2665,7 +2722,7 @@ impl ServicesView {
             "enter" => self.commit_edit(window, cx),
             "escape" => {
                 self.editing = false;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
                 cx.notify();
             }
             _ => return,
@@ -2709,6 +2766,12 @@ impl ServicesView {
             cx.stop_propagation();
             return;
         }
+        if self.on_act_key(event, window, cx) || self.on_store_key(event, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // ⇧⌘A, ⇧⌘C and ⇧⌘N belong to the window (SPEC-0099 v5 behaviour 13).
+        let plain = cmd && !m.shift && !m.alt;
         let shown = self.shown_index();
         let ids = shown.map(|i| self.shown_ids(i)).unwrap_or_default();
         let cols = shown.map_or(0, |i| self.results[i].columns.len());
@@ -2746,10 +2809,10 @@ impl ServicesView {
                     self.close_result(i, cx)
                 }
             }
-            "c" if cmd => self.copy_selection(cx),
-            "a" if cmd => self.select_all(cx),
+            "c" if plain => self.copy_selection(cx),
+            "a" if plain => self.select_all(cx),
             "z" if cmd && m.alt => self.revert(cx),
-            "n" if cmd => self.add_row(cx),
+            "n" if plain => self.add_row(cx),
             "insert" if m.alt => self.add_row(cx),
             "backspace" | "delete" if cmd => self.toggle_delete_row(cx),
             "backspace" | "delete" if shown.is_some() => self.set_null(cx),
@@ -3017,6 +3080,7 @@ impl ServicesView {
             .collect::<Vec<_>>();
         let (page, last) = match table {
             Some(t) => (t.page, page_count(t.total, self.table_size(index)) - 1),
+            None if self.infos[index].store.is_some() => self.store_pages(index),
             None => (state.page, pages_of(order.len(), state.size()) - 1),
         };
         let pager = |control: &'static ferris_idea_ui::tooltip::Control,
@@ -3187,8 +3251,8 @@ impl ServicesView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .children(
-                        [ResultView::Table, ResultView::Tree, ResultView::Text].map(|v| {
+                    .children({
+                        self.views(index).into_iter().map(|v| {
                             div()
                                 .id(match v {
                                     ResultView::Table => "services-view-table",
@@ -3210,12 +3274,12 @@ impl ServicesView {
                                 .rounded(px(4.))
                                 .when(v == current, |d| d.bg(c(p.tree_selection)))
                                 .hover(|s| s.bg(c(p.tree_hover)))
-                                .child(v.label())
+                                .child(self.view_label(index, v))
                                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                                     this.set_result_view(v, cx)
                                 }))
-                        }),
-                    ),
+                        })
+                    }),
             );
         }
         if has(ToolbarGroup::Edits) {
@@ -3394,6 +3458,11 @@ impl ServicesView {
                     .flex_col()
                     .children(self.text_view().lines().map(|l| div().child(l.to_owned())))
                     .into_any_element(),
+                (ferris_idea_database::grid::ResultView::Tree, _)
+                    if self.infos[index].store.is_some() =>
+                {
+                    self.store_tree(index, cx).into_any_element()
+                }
                 (ferris_idea_database::grid::ResultView::Tree, _) => div()
                     .id("services-tree-view")
                     .p_1()
@@ -3459,7 +3528,9 @@ impl ServicesView {
             .flex_col()
             .relative()
             .child(toolbar)
+            .children(self.store_acts(cx))
             .child(middle)
+            .children(self.change_panel(cx))
             .when(self.preview, |d| d.child(self.preview_panel(cx)))
             .child(
                 div()
@@ -4280,8 +4351,13 @@ impl ServicesView {
                             )
                             .when(dialog.to_file, |d| {
                                 d.child(
-                                    crate::metrics::field_frame()
-                                        .child(div().flex_1().min_w_0().child(dialog.path.clone())),
+                                    crate::metrics::field_frame().child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(px(18.))
+                                            .child(dialog.path.clone()),
+                                    ),
                                 )
                             }),
                     )
@@ -4440,11 +4516,12 @@ impl ServicesView {
         let table = info.table.is_some();
         let editable = self.edits.get(index).is_some_and(Option::is_some);
         let mut groups = vec![ToolbarGroup::Pager, ToolbarGroup::Fields];
-        groups.extend([
-            ToolbarGroup::PageSize,
-            ToolbarGroup::Transpose,
-            ToolbarGroup::View,
-        ]);
+        // A store is read in pages of a fixed size, which the pager names (SPEC-0310 v10
+        // behaviour 9).
+        if info.store.is_none() {
+            groups.push(ToolbarGroup::PageSize);
+        }
+        groups.extend([ToolbarGroup::Transpose, ToolbarGroup::View]);
         if editable {
             groups.push(ToolbarGroup::Edits);
             if table {
@@ -4515,8 +4592,9 @@ impl ServicesView {
                 ("services-view-text", ResultView::Text),
             ]
             .into_iter()
+            .filter(|(_, v)| self.views(index).contains(v))
             .map(|(id, v)| {
-                let l = v.label();
+                let l = self.view_label(index, v);
                 (
                     id,
                     if current == Some(v) {
@@ -5749,9 +5827,9 @@ impl ServicesView {
 fn drop_down(top: gpui::Pixels, right: bool, list: impl IntoElement) -> impl IntoElement {
     let at = div().absolute().top(top);
     let (at, corner) = if right {
-        (at.right_0(), gpui::Corner::TopRight)
+        (at.right_0(), gpui::Anchor::TopRight)
     } else {
-        (at.left_0(), gpui::Corner::TopLeft)
+        (at.left_0(), gpui::Anchor::TopLeft)
     };
     gpui::deferred(
         at.child(

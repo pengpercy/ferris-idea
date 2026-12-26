@@ -92,10 +92,12 @@ impl WorkbenchView {
                             // writes into it from a host (`SPEC-0319` v8 behaviour 16c).
                             .map(|d| {
                                 let path = this.tree.path(id).to_path_buf();
-                                let rel = path
-                                    .strip_prefix(&this.root)
-                                    .map(|r| r.to_string_lossy().into_owned())
-                                    .unwrap_or_default();
+                                // Scratches and libraries lie outside the project: an id of
+                                // their own, or they would take the project folder's.
+                                let test_id = match path.strip_prefix(&this.root) {
+                                    Ok(rel) => format!("project-row-{}", rel.display()),
+                                    Err(_) => format!("project-extra-{}", row.name),
+                                };
                                 let ghost = row.name.clone();
                                 let d = d
                                     .on_drag(
@@ -110,7 +112,7 @@ impl WorkbenchView {
                                             crate::semantics::Role::TreeItem,
                                         )
                                         .name(row.name.clone())
-                                        .test_id(format!("project-row-{rel}"))
+                                        .test_id(test_id)
                                         .effects(&[crate::semantics::Effect::None])
                                         .drops(
                                             if row.dir {
@@ -151,7 +153,7 @@ impl WorkbenchView {
                                         for c in crate::tree_nav::on_click(&rows, i, true, 1) {
                                             this.tree.apply(c);
                                         }
-                                        window.focus(&this.tree_focus);
+                                        window.focus(&this.tree_focus, cx);
                                         cx.notify();
                                     })),
                             )
@@ -203,7 +205,7 @@ impl WorkbenchView {
                                 )
                             })
                             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                window.focus(&this.tree_focus);
+                                window.focus(&this.tree_focus, cx);
                                 // ⇧-click and ⌘-click select several rows (SPEC-0275 v3
                                 // behaviour 24).
                                 let m = e.modifiers();
@@ -226,6 +228,9 @@ impl WorkbenchView {
                                         this.open_tree_path(&path, window, cx);
                                     }
                                 }
+                                if clicks == 1 {
+                                    this.preview_from_tree(window, cx);
+                                }
                                 cx.notify();
                             }))
                             .map(|d| {
@@ -242,7 +247,7 @@ impl WorkbenchView {
                     .collect::<Vec<_>>()
             }),
         )
-        .track_scroll(self.tree_scroll.clone())
+        .track_scroll(&self.tree_scroll)
         // The theme's tree border: 12 px left and right of the rows, 4 above the first row
         // (OBS-0020); the list adds its top padding twice, so half of it is given.
         .px(px(p.metrics.tree_margin[0]))
@@ -627,7 +632,7 @@ impl WorkbenchView {
             );
             gpui::deferred(
                 gpui::anchored()
-                    .anchor(gpui::Corner::TopRight)
+                    .anchor(gpui::Anchor::TopRight)
                     .offset(gpui::point(px(0.), px(m.button)))
                     .snap_to_window()
                     .child(
@@ -691,7 +696,7 @@ impl WorkbenchView {
             );
             gpui::deferred(
                 gpui::anchored()
-                    .anchor(gpui::Corner::TopRight)
+                    .anchor(gpui::Anchor::TopRight)
                     .offset(gpui::point(px(0.), px(m.button)))
                     .snap_to_window()
                     .child(
@@ -826,6 +831,15 @@ impl WorkbenchView {
                         gpui::SharedString::from(format!("more-tool-window-{}", w.id())),
                         false,
                     )
+                    .relative()
+                    .semantics(
+                        crate::semantics::Semantics::new(crate::semantics::Role::MenuItem)
+                            .name(w.title())
+                            .test_id(format!("more-tool-window-{}", w.id()))
+                            .checked(shown)
+                            .action(crate::semantics::AxAction::Click)
+                            .effects(&ferris_idea_uidriver::command::tool_window_effects(w.id())),
+                    )
                     .flex()
                     .items_center()
                     // Fixed columns: tick, icon, title, then the note with a gap (each in a box
@@ -871,7 +885,7 @@ impl WorkbenchView {
                 .collect();
             gpui::deferred(
                 gpui::anchored()
-                    .anchor(gpui::Corner::TopLeft)
+                    .anchor(gpui::Anchor::TopLeft)
                     .offset(gpui::point(px(s.width() - 4.), px(0.)))
                     .snap_to_window()
                     .child(
@@ -941,8 +955,8 @@ impl WorkbenchView {
         let s = &p.metrics.stripe;
         let menu = (self.stripe_menu == Some(w)).then(|| {
             let (corner, dx) = match stripe {
-                Side::Right => (gpui::Corner::TopRight, -4.),
-                _ => (gpui::Corner::TopLeft, s.width() - 4.),
+                Side::Right => (gpui::Anchor::TopRight, -4.),
+                _ => (gpui::Anchor::TopLeft, s.width() - 4.),
             };
             self.tool_window_menu(w, "stripe", corner, gpui::point(px(dx), px(0.)), cx)
         });

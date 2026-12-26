@@ -25,6 +25,8 @@ pub enum DatabaseEvent {
     NewConnection,
     /// Open the connection dialog for this connection.
     EditConnection(ConnectionProfile),
+    /// Open the connection dialog for this store (`SPEC-0310` v5 behaviour 10).
+    EditStore(ferris_idea_nosql::StoreProfile),
     /// Remove the connection with this id.
     RemoveConnection(String),
     /// Show the ER diagram of the selection (`SPEC-0111` behaviour 1).
@@ -52,6 +54,13 @@ pub enum DatabaseEvent {
     ShowObjectDdl(ConnectionProfile, ferris_idea_database::SchemaObject),
     /// Open a new console of this connection (`SPEC-0089` v6 behaviour 14).
     NewConsole(ConnectionProfile),
+    /// Show a collection, a view or a key of this store (`SPEC-0310` behaviour 15).
+    OpenStoreItem(
+        ferris_idea_nosql::StoreProfile,
+        ferris_idea_nosql::BrowseItem,
+    ),
+    /// A console for this store (`SPEC-0310` behaviour 11).
+    NewStoreConsole(ferris_idea_nosql::StoreProfile),
     /// Show this text in the status bar (`SPEC-0164` v3 behaviour 10).
     Note(String),
     /// Open the connection dialog filled from a data source of the project's `.idea` (`SPEC-0089`
@@ -425,10 +434,7 @@ impl DatabaseView {
             Ok(stores) => {
                 self.stores = stores
                     .into_iter()
-                    .map(|profile| crate::db_tree_model::StoreConn {
-                        profile,
-                        levels: Default::default(),
-                    })
+                    .map(crate::db_tree_model::StoreConn::new)
                     .collect();
             }
             Err(e) => {
@@ -695,6 +701,23 @@ impl DatabaseView {
         }
     }
 
+    /// Selects the connection or store `name`; false when it is not shown (`SPEC-0108` v16
+    /// behaviour 27).
+    pub fn select_connection(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let row = self.rows().iter().position(|r| {
+            r.label == name
+                && match &r.node {
+                    Some(Node::Conn(_)) => true,
+                    Some(Node::Store(_, path)) => path.is_empty(),
+                    _ => false,
+                }
+        });
+        if let Some(row) = row {
+            self.select(row, cx);
+        }
+        row.is_some()
+    }
+
     /// Focus handle of the tree.
     pub fn focus(&self) -> FocusHandle {
         self.focus.clone()
@@ -720,36 +743,132 @@ impl DatabaseView {
         if matches!(state, StoreLoad::NotLoaded | StoreLoad::Failed(_)) {
             *state = StoreLoad::Loading;
             let profile = store.profile.clone();
-            let at = path.clone();
+            let read = Self::read_level(profile.clone(), path.clone(), 0, cx);
             cx.spawn(async move |this, cx| {
-                let read = cx
-                    .background_spawn(async move {
-                        let password = profile.password(&SystemStore).map_err(|e| e.to_string())?;
-                        let rt = tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .map_err(|e| e.to_string())?;
-                        rt.block_on(ferris_idea_nosql::browse(&profile, password, &at, 0))
-                            .map(|level| level.items)
-                            .map_err(|e| e.to_string())
-                    })
-                    .await;
+                let read = read.await;
                 let _ = this.update(cx, |this, cx| {
                     this.keeping_selection(true, |this| {
-                        if let Some(store) = this.stores.get_mut(i) {
-                            store.levels.insert(
-                                path,
-                                match read {
-                                    Ok(items) => StoreLoad::Loaded(items),
-                                    Err(e) => StoreLoad::Failed(e),
-                                },
-                            );
+                        // The list may have been read again meanwhile: only the same store.
+                        if let Some(store) = this.stores.iter_mut().find(|s| s.profile == profile) {
+                            match read {
+                                Ok(level) => store.show(path, level),
+                                Err(e) => {
+                                    store.levels.insert(path, StoreLoad::Failed(e));
+                                }
+                            }
                         }
                     });
                     cx.notify();
                 });
             })
             .detach();
+        }
+    }
+
+    /// Reads a page of a store's level off the UI thread.
+    fn read_level(
+        profile: ferris_idea_nosql::StoreProfile,
+        path: Vec<String>,
+        cursor: u64,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<ferris_idea_nosql::BrowseLevel, String>> {
+        cx.background_spawn(async move {
+            let password = profile.password(&SystemStore).map_err(|e| e.to_string())?;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?;
+            rt.block_on(ferris_idea_nosql::browse(&profile, password, &path, cursor))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Reads the next page of a store's level and joins it with the keys shown (`SPEC-0310` v5
+    /// behaviour 9); nothing while a page is being read.
+    fn load_more(&mut self, i: usize, path: Vec<String>, cx: &mut Context<Self>) {
+        use crate::db_tree_model::MoreLoad;
+        let Some(store) = self.stores.get_mut(i) else {
+            return;
+        };
+        let profile = store.profile.clone();
+        let Some((level, state)) = store.pages.get_mut(&path) else {
+            return;
+        };
+        if *state == MoreLoad::Loading {
+            return;
+        }
+        *state = MoreLoad::Loading;
+        let cursor = level.cursor;
+        let read = Self::read_level(profile.clone(), path.clone(), cursor, cx);
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.page_read(&profile, path, cursor, read);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Joins the page read from `cursor`. "more…" stays selected while keys are left; after the
+    /// last page the last row of the level is selected in its place.
+    fn page_read(
+        &mut self,
+        profile: &ferris_idea_nosql::StoreProfile,
+        path: Vec<String>,
+        cursor: u64,
+        read: Result<ferris_idea_nosql::BrowseLevel, String>,
+    ) {
+        use crate::db_tree_model::MoreLoad;
+        let Some(i) = self.stores.iter().position(|s| s.profile == *profile) else {
+            return;
+        };
+        let on_more = self.selected_node() == Some(Node::StoreMore(i, path.clone()));
+        self.keeping_selection(true, |this| {
+            let store = &mut this.stores[i];
+            // A level read again from its start meanwhile keeps what it shows.
+            match store.pages.remove(&path) {
+                Some((level, MoreLoad::Loading)) if level.cursor == cursor => match read {
+                    Ok(next) => {
+                        let joined = level.followed_by(&path, next);
+                        store.show(path.clone(), joined);
+                    }
+                    Err(e) => {
+                        store
+                            .pages
+                            .insert(path.clone(), (level, MoreLoad::Failed(e)));
+                    }
+                },
+                Some(other) => {
+                    store.pages.insert(path.clone(), other);
+                }
+                None => {}
+            }
+        });
+        if on_more && !self.stores[i].pages.contains_key(&path) {
+            let last = match self.stores[i].levels.get(&path) {
+                Some(crate::db_tree_model::StoreLoad::Loaded(items)) => items.last(),
+                _ => None,
+            };
+            if let Some(node) = last.map(|item| Node::Store(i, item.path.clone())) {
+                self.keep_selection = None;
+                self.selected = self
+                    .rows()
+                    .iter()
+                    .position(|r| r.node.as_ref() == Some(&node))
+                    .or(self.selected);
+            }
+        }
+    }
+
+    /// The store the selected row belongs to.
+    pub fn selected_store(&self) -> Option<ferris_idea_nosql::StoreProfile> {
+        match self.selected_node()? {
+            Node::Store(i, _) | Node::StoreMore(i, _) => {
+                self.stores.get(i).map(|s| s.profile.clone())
+            }
+            _ => None,
         }
     }
 
@@ -769,6 +888,7 @@ impl DatabaseView {
             return;
         }
         match node {
+            Node::StoreMore(i, path) => return self.load_more(i, path, cx),
             Node::Retry(i) => {
                 if let Some(conn) = self.conns.get_mut(i) {
                     conn.load = Load::NotLoaded;
@@ -900,7 +1020,10 @@ impl DatabaseView {
     fn nav_rows(rows: &[Row]) -> Vec<crate::tree_nav::NavRow> {
         rows.iter()
             .map(|r| {
-                let retry = matches!(r.node, Some(Node::Retry(_) | Node::SchemaRetry(..)));
+                let retry = matches!(
+                    r.node,
+                    Some(Node::Retry(_) | Node::SchemaRetry(..) | Node::StoreMore(..))
+                ) || (r.message && matches!(r.node, Some(Node::Store(..))));
                 crate::tree_nav::NavRow::new(r.depth, r.has_children || retry, r.expanded)
             })
             .collect()
@@ -933,8 +1056,10 @@ impl DatabaseView {
                     i,
                     |t| Self::nav_rows(&t.rows()),
                     |t, row| {
-                        if let Some(n) = t.rows().get(row).and_then(|r| r.node.clone()) {
-                            t.expand(n, cx);
+                        match t.rows().get(row).and_then(|r| r.node.clone()) {
+                            // Further pages only on request (SPEC-0310 v5 behaviour 9).
+                            None | Some(Node::StoreMore(..)) => {}
+                            Some(n) => t.expand(n, cx),
                         }
                     },
                 );
@@ -949,7 +1074,10 @@ impl DatabaseView {
             C::Open(i) => {
                 self.selected = Some(i);
                 self.keep_selection = None;
-                self.properties(cx);
+                // Enter on a field of a store is not a request to edit the connection.
+                if !matches!(node(i), Some(Node::Store(..))) || self.store_item().is_some() {
+                    self.properties(cx);
+                }
             }
         }
         cx.notify();
@@ -959,7 +1087,10 @@ impl DatabaseView {
     pub fn target(&self) -> crate::context_menu::DbTarget {
         use crate::context_menu::DbTarget as T;
         match self.selected_node() {
-            None | Some(Node::Retry(_) | Node::SchemaRetry(..) | Node::Store(..)) => T::Nothing,
+            None | Some(Node::Retry(_) | Node::SchemaRetry(..)) => T::Nothing,
+            Some(Node::Store(_, path)) if path.is_empty() => T::Store,
+            Some(Node::Store(..)) if self.store_item().is_some() => T::StoreData,
+            Some(Node::Store(..) | Node::StoreMore(..)) => T::StorePart,
             Some(Node::Conn(_)) => T::Connection,
             Some(
                 Node::Group(..)
@@ -993,12 +1124,60 @@ impl DatabaseView {
         self.rows().get(self.selected?).map(|r| r.label.clone())
     }
 
-    /// F4: a table's data (`SPEC-0190`), else the connection's properties.
+    /// The selected collection, view or key of a store (`SPEC-0310` behaviour 15).
+    fn store_item(
+        &self,
+    ) -> Option<(
+        ferris_idea_nosql::StoreProfile,
+        ferris_idea_nosql::BrowseItem,
+    )> {
+        let row = self.rows().into_iter().nth(self.selected?)?;
+        let Some(Node::Store(i, path)) = row.node else {
+            return None;
+        };
+        let store = self.stores.get(i)?;
+        let item = store
+            .levels
+            .values()
+            .filter_map(|level| match level {
+                crate::db_tree_model::StoreLoad::Loaded(items) => Some(items),
+                _ => None,
+            })
+            .flatten()
+            // A key may have the name of a group, `a:`.
+            .find(|item| item.path == path && item.expandable == row.has_children)
+            .filter(|item| matches!(item.kind, "collection" | "view" | "key"))?;
+        Some((store.profile.clone(), item.clone()))
+    }
+
+    /// Opens the selected collection, view or key; false for any other row.
+    fn open_store_item(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((store, item)) = self.store_item() else {
+            return false;
+        };
+        cx.emit(DatabaseEvent::OpenStoreItem(store, item));
+        true
+    }
+
+    /// F4: a table's data (`SPEC-0190`) or what a store's row holds, else the connection's
+    /// properties.
     pub fn properties(&mut self, cx: &mut Context<Self>) {
+        if self.open_store_item(cx) {
+            return;
+        }
         if let (Some(p), Some(t)) = (self.selected_profile(), self.selected_table()) {
             cx.emit(DatabaseEvent::OpenTable(p, t));
-        } else if let Some(p) = self.selected_profile() {
+        } else {
+            self.edit_selected(cx);
+        }
+    }
+
+    /// The dialog for the connection or store the selected row belongs to.
+    pub fn edit_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.selected_profile() {
             cx.emit(DatabaseEvent::EditConnection(p));
+        } else if let Some(store) = self.selected_store() {
+            cx.emit(DatabaseEvent::EditStore(store));
         }
     }
 
@@ -1146,7 +1325,14 @@ impl DatabaseView {
 
     /// Delete on a connection asks first; a second Delete removes it (`SPEC-0108` behaviour 5).
     pub fn remove_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected_profile().map(|p| p.id) else {
+        // Of a store only its own row: below it Delete would look like deleting a key or a
+        // collection (SPEC-0310 behaviour 10).
+        let store = match self.selected_node() {
+            Some(Node::Store(i, path)) if path.is_empty() => self.stores.get(i),
+            _ => None,
+        };
+        let profile = self.selected_profile().map(|p| p.id);
+        let Some(id) = profile.or_else(|| store.map(|s| s.profile.id.clone())) else {
             return;
         };
         if self.removing.as_deref() == Some(id.as_str()) {
@@ -1291,11 +1477,16 @@ impl DatabaseView {
             crate::metrics::header_button("database-edit")
                 .tip(declared!(DATABASE_TOOLBAR, "database-edit"))
                 .child("✎")
-                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                    if let Some(p) = this.selected_profile() {
-                        cx.emit(DatabaseEvent::EditConnection(p));
-                    }
-                }))
+                .relative()
+                .semantics(
+                    Semantics::new(Role::Button)
+                        .name("Edit")
+                        .test_id("database-edit")
+                        .action(AxAction::Click)
+                        // It only opens the dialog; saving there is the person's.
+                        .effects(&[Effect::None]),
+                )
+                .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| this.edit_selected(cx)))
                 .into_any_element(),
             crate::metrics::header_button("database-refresh")
                 .tip(declared!(DATABASE_TOOLBAR, "database-refresh"))
@@ -1322,6 +1513,8 @@ impl DatabaseView {
                 .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                     if let Some(p) = this.selected_profile() {
                         cx.emit(DatabaseEvent::NewConsole(p));
+                    } else if let Some(s) = this.selected_store() {
+                        cx.emit(DatabaseEvent::NewStoreConsole(s));
                     }
                 }))
                 .into_any_element(),
@@ -1334,6 +1527,8 @@ impl DatabaseView {
                 .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                     if let (Some(p), Some(t)) = (this.selected_profile(), this.selected_table()) {
                         cx.emit(DatabaseEvent::OpenTable(p, t));
+                    } else {
+                        this.open_store_item(cx);
                     }
                 }))
                 .into_any_element(),
@@ -1384,6 +1579,8 @@ fn row_semantics(row: &Row, selected: bool) -> Semantics {
         .name(row.label.clone())
         .test_id(format!("db-row-{}", row.label))
         .selected(selected)
+        // The panel has the focus; ↑ and ↓ move between its rows.
+        .announced(selected)
         .action(AxAction::Click)
         .effects(&[Effect::None]);
     let s = if row.has_children {
@@ -1393,6 +1590,9 @@ fn row_semantics(row: &Row, selected: bool) -> Semantics {
     };
     if matches!(row.node, Some(Node::Group(..))) {
         s
+    } else if matches!(row.node, Some(Node::StoreMore(..))) {
+        // One click reads the next page.
+        s.reserved(Reserved::Database)
     } else {
         s.opens_reserved(Reserved::Database)
     }
@@ -1444,7 +1644,9 @@ impl Render for DatabaseView {
                 .unwrap_or(p.selection),
         );
         let empty = if let Some(id) = &self.removing {
-            Some(format!("Press Delete again to remove connection `{id}`"))
+            Some(format!(
+                "Press Delete again to remove connection `{id}`, or choose Delete… again in its menu"
+            ))
         } else if let Some(problem) = &self.problem {
             Some(problem.clone())
         } else if self.conns.is_empty() && self.stores.is_empty() {
@@ -1531,7 +1733,7 @@ impl Render for DatabaseView {
                 crate::mouse::on_secondary_click(
                     div().id("database-tree"),
                     cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         cx.emit(DatabaseEvent::ContextMenu(e.position));
                     }),
                 )
@@ -1597,7 +1799,7 @@ impl Render for DatabaseView {
                                 .on_click(cx.listener(
                                     move |this, _: &gpui::ClickEvent, window, cx| {
                                         cx.stop_propagation();
-                                        window.focus(&this.focus);
+                                        window.focus(&this.focus, cx);
                                         for c in crate::tree_nav::on_click(&arrow_nav, i, true, 1) {
                                             this.apply(c, cx);
                                         }
@@ -1629,7 +1831,7 @@ impl Render for DatabaseView {
                         // (SPEC-0089 v2).
                         .child(
                             div()
-                                .flex_shrink()
+                                .flex_shrink_1()
                                 .min_w_0()
                                 .when(!row.message, |d| d.text_ellipsis())
                                 .when(row.message, |d| d.text_color(c(p.ui_muted)))
@@ -1644,27 +1846,45 @@ impl Render for DatabaseView {
                                 .child(row.detail.clone()),
                         )
                         .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                            window.focus(&this.focus);
+                            window.focus(&this.focus, cx);
                             let clicks = e.click_count().min(2);
                             for c in crate::tree_nav::on_click(&nav, i, false, clicks) {
-                                // A double click on a table opens its data (SPEC-0190).
+                                // A double click on a table opens its data (SPEC-0190), on a
+                                // collection its documents (SPEC-0310 behaviour 15).
                                 let c = match (c, &node) {
                                     (
                                         crate::tree_nav::TreeCommand::Expand(_)
                                         | crate::tree_nav::TreeCommand::Collapse(_),
                                         Some(Node::Table(..)),
                                     ) => crate::tree_nav::TreeCommand::Open(i),
+                                    (
+                                        crate::tree_nav::TreeCommand::Expand(_)
+                                        | crate::tree_nav::TreeCommand::Collapse(_),
+                                        Some(Node::Store(..)),
+                                    ) if this.selected == Some(i)
+                                        && this.store_item().is_some() =>
+                                    {
+                                        crate::tree_nav::TreeCommand::Open(i)
+                                    }
                                     (c, _) => c,
                                 };
                                 this.apply(c, cx);
+                            }
+                            // One click on "more…" reads the next page (SPEC-0310 v5 behaviour 9).
+                            if let (1, Some(more @ Node::StoreMore(..))) = (clicks, &node) {
+                                this.expand(more.clone(), cx);
                             }
                         }))
                         .map(|d| {
                             crate::mouse::on_secondary_click(
                                 d,
                                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                                    window.focus(&this.focus);
-                                    this.apply(crate::tree_nav::TreeCommand::Select(i), cx);
+                                    window.focus(&this.focus, cx);
+                                    // On the selected row a pending Delete stays, so its second
+                                    // "Delete…" can come from the menu too.
+                                    if this.selected != Some(i) {
+                                        this.apply(crate::tree_nav::TreeCommand::Select(i), cx);
+                                    }
                                     cx.emit(DatabaseEvent::ContextMenu(e.position));
                                 }),
                             )

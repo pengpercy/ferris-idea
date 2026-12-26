@@ -1,6 +1,9 @@
 # SPEC-0317: Remote project — session and window
 
-- **Version:** 26 · **Date:** 2026-12-22 (v26: a file moved by another member takes its open
+- **Version:** 28 · **Date:** 2026-12-23 (v28: search and the list of files follow no link out of the project,
+  and every file is read with a limit, behaviour 18b); 2026-12-22 (v27: the first window of a start is the in-process window
+  too, and an opened project comes back with its tabs, terminals, `~` paths and authors; see "Details
+  fixed in v27", AK-51 to AK-54); 2026-12-22 (v26: a file moved by another member takes its open
   document along, and a save asks the same question before and after the backend saw a file go; see
   "Details fixed in v26", AK-48 and AK-49; the origin of Python members in a `local://` window,
   AK-50); 2026-12-22 (v25: in a `local://` window typing, saving and
@@ -185,6 +188,11 @@ network break or a closed laptop lid does not lose a single unsaved character.
     the local history: …" in the status bar, and every session gets a notice of kind `history`
     (SPEC-0324 behaviour 13). An entry whose contents name is not a hash is not read. Saves of the
     host's own language servers and the desktop's local history still open by path. [GEN, rule 12]
+    **(v28)** The project's list of files and its search work the same way, with the ignore files, Git's list of
+    tracked files and the module files that decide what belongs to the project. A file is read with a limit that is
+    checked while reading: 32 MiB for `fs.read` and a document, then `too-large`, also for a file that grows meanwhile.
+    What a room keeps for undo is at most 256 MiB for a file. An ignore file that is a link does not count,
+    as in Git. [rule 12]
 19. **Rights:** the SSH session has the user's own rights on the host. Agent rights on the host
     stay those of the host project (SPEC-0053, SPEC-0158 behaviour 3). Opening, resuming, saving,
     tree changes and ending the session are written to `remote/audit.jsonl` in the user state
@@ -1164,6 +1172,61 @@ way: the document stayed at the old name, and saving again put a second copy of 
 - **AK-50 (v26)** Window (`crates/workbench/tests/it/local_window_services.rs`, on both kinds of
   windows, with pyright): after `item.` a method of the class shows its type and names the
   class, and one of a base class in another file names that one. (detail 31)
+
+## Details fixed in v27 — the first window is the in-process window (with reasons)
+
+v17 detail 16 said that nothing of the product opens a window without a backend. The first window
+of a start was left out: `ferris-idea launch`, a double click and `ferris-idea ui <folder>` still
+opened one, so pairing a device, device access and shared editing were missing in it until the
+project was closed and opened again. This section makes detail 16 true for every start.
+
+31. **The first window.** The first window of a start on a folder — given on the command line, by
+    `launch` or `ui`, or the last project reopened — is the `local://` window of v17, with its title
+    and its close button. What a start does beside it stays: the file named on the command line
+    opens in its focused tab (SPEC-0094 v7 behaviour 19), an untrusted project is asked about at
+    once (SPEC-0278 behaviour 1), the startup animation goes when the window has drawn
+    (SPEC-0355 behaviour 23), and `FERRIS_IDEA_UI_BACKGROUND=1` starts it minimized (SPEC-0319
+    behaviour 55). The one window without a backend that the program still opens is the
+    self-test's (`ferris-idea ui --selftest`): the self-test's view is that window's root, around
+    the workbench, and its steps check the editors' own files. *Reason:* what needs the store of
+    the process has to work in the window people have, not only in the second one.
+32. **A first project that does not open.** When the in-process window cannot be opened — the
+    state folder cannot be made or is not private, the folder is gone — the Welcome window opens
+    and says which folder did not open and why; the same line goes to the error output. No window
+    of another kind opens instead. Without any window (no display) the start ends with the error,
+    as before. *Reason:* a silent fallback is the defect this version repairs.
+33. **Tabs and terminals come back.** The documents of remembered tabs arrive from the backend one
+    after the other. The order, the pins, the groups, the active tab and the focused group of
+    SPEC-0059 v9.1 behaviour 22e are put back once all of them have been answered; a file that
+    does not open is left out, and one the user opened meanwhile stays, in front. Until then the
+    remembered tabs are not written, so closing early keeps them. A window opened with a file of
+    its own keeps that file alone, as a local window does. The saved terminal tabs of the project
+    (SPEC-0205 behaviour 6) come back too. *Reason:* the tabs came back in the order of the
+    answers, without pins and groups, and were saved so; the saved terminals were never started
+    and were written over by the first new one.
+34. **What a file shows.** Opening and saving a file of the folder asks for its usage counts,
+    declaration marks and code authors and refreshes the Spring and Python models, and a new HEAD
+    asks for the authors again, as in a local window; v15.5 detail 8 meant this, but only
+    switching the setting asked. Paths of a `local://` project are shown with `~` for the home
+    folder, beside the project's name and in the lists. The window draws again when it becomes
+    active (SPEC-0108 v4 behaviour 12) and saves when it loses the focus if the setting asks for
+    it (SPEC-0337 behaviour 2). *Reason:* people see today's first window as the measure.
+
+Open after v27: a project opened with File › Open, from the recent projects or from the Welcome
+window shows Safe Mode and its banner, but does not ask about trust at once as SPEC-0278 behaviour
+1 says (detail 17 kept v15.6). Safe Mode protects it in the meantime.
+
+- **AK-51 (v27)** Window (`crates/app/src/first_window_tests.rs`, in a process with a home and a
+  settings folder of its own): the start-up work of `launch` on an untrusted folder with a file
+  opens one window, asks about trust, is in the recent projects, shows the file in the active tab
+  and `~/greeter` beside the name, and *Pair a Device…* reaches its set-up. (detail 31)
+- **AK-52 (v27)** Window (same file): with a file in the place of the state folder no project window
+  opens and the Welcome window names the folder. (detail 32)
+- **AK-53 (v27)** Window (`crates/workbench/tests/it/local_window_restored.rs`, on both kinds of
+  windows): three tabs with a pin, a second group and the active tab, two saved terminals and the
+  authors of a function come back the same. (details 33 and 34)
+- **AK-54 (v27)** Window (same file): a window closed before the backend has answered leaves the
+  remembered tabs as they were. (detail 33)
 
 ## Out of scope
 Language servers, search, index, Git, terminal, run configurations, build tools and database

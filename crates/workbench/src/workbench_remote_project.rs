@@ -153,12 +153,16 @@ pub(super) struct RemoteWindow {
     shown_generation: u64,
     /// The project room as the window shows it (`SPEC-0323` v5).
     pub(super) room: super::room::RoomState,
+    /// The terminals of paired devices the window shows (`SPEC-0376` behaviour 9b).
+    pub(super) device_terms: Vec<super::device_runs::DeviceTerm>,
     /// The workspaces of the host's set this session may open (`SPEC-0364` v2 behaviours 8, 24);
     /// empty when the backend serves no set.
     workspaces: Vec<Workspace>,
     /// Files of a `local://` folder this window opened from disk, not as documents of the store,
     /// because a file property action changed them (`SPEC-0317` v16.2 detail 14).
     on_disk: HashSet<PathBuf>,
+    /// Documents asked for whose text has not arrived yet.
+    opening: HashSet<PathBuf>,
 }
 
 impl Drop for RemoteWindow {
@@ -211,14 +215,17 @@ pub fn open_live_window(live: LiveProject, cx: &mut App) -> Result<AnyWindowHand
     let shown = live.clone();
     let window_title = title.clone();
     let handle = cx
-        .open_window(options, move |window, cx| {
+        .open_window_sync(options, move |window, cx| {
             crate::x11_wake::until_first_frame(window);
             window.set_window_title(&window_title);
             let bench =
                 cx.new(|cx| WorkbenchView::new_remote(shown.clone(), &root, window_title, cx));
             let handle = window.window_handle();
-            bench.update(cx, |b, _| b.set_room_window(handle));
-            window.focus(&bench.read(cx).start_focus(cx));
+            bench.update(cx, |b, cx| {
+                b.set_room_window(handle);
+                b.watch_window(window, cx);
+            });
+            window.focus(&bench.read(cx).start_focus(cx), cx);
             crate::appearance::watch_os_appearance(window);
             let weak = bench.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
@@ -281,11 +288,14 @@ impl WorkbenchView {
             shown_generation: u64::MAX,
             host: super::remote_host::HostState::default(),
             room: super::room::RoomState::default(),
+            device_terms: Vec::new(),
             workspaces: Vec::new(),
             on_disk: HashSet::new(),
+            opening: HashSet::new(),
         });
-        // Host terminals live with their session (`SPEC-0318` v2 detail 2): no saved tabs.
-        b.terminals_restored = true;
+        // Host terminals live with their session (`SPEC-0318` v2 detail 2): no saved tabs. The
+        // shells of a `local://` window are this machine's and come back (`SPEC-0317` v27).
+        b.terminals_restored = !local;
         if let Some(r) = &b.remote_project {
             r.live.set_window_root(root);
         }
@@ -540,7 +550,7 @@ impl WorkbenchView {
         }
         self.open(path, window, cx);
         if !active {
-            window.focus(&self.tree_focus);
+            window.focus(&self.tree_focus, cx);
         }
         Ok(())
     }
@@ -571,11 +581,21 @@ impl WorkbenchView {
         let waiting = r.states.values().any(|s| s.save_requested);
         let mut text = state.widget_text(&host);
         let mut tip = state.tooltip(&host, pending);
+        if let Some(why) = &r.room.removed {
+            text = format!("{host} · Removed from the room");
+            tip = why.clone();
+        }
         if waiting {
             text.push_str(" · save pending");
             tip.push_str("\nA save waits for the connection and is carried out when it is back");
         }
         Some((text, tip))
+    }
+
+    /// The files of this window that are documents of the backend.
+    pub(super) fn remote_doc_paths(&self) -> Vec<PathBuf> {
+        let docs = self.remote_project.as_ref().map(|r| r.docs.keys());
+        docs.into_iter().flatten().cloned().collect()
     }
 
     /// What the project tree shows beside the project name (self-test, `SPEC-0317` v6 detail 11).
@@ -627,10 +647,35 @@ impl WorkbenchView {
     }
 
     /// The stand-in folder and the folder on the host it stands for: popups show the host's
-    /// paths, never the stand-in's (`SPEC-0317` v5 window detail 10).
+    /// paths, never the stand-in's (`SPEC-0317` v5 window detail 10). `None` for a folder of this
+    /// computer: its paths are shown as in a local window, with `~` (v27).
     pub(super) fn remote_folders(&self) -> Option<(PathBuf, String)> {
         let r = self.remote_project.as_ref()?;
+        if !self.files_elsewhere() {
+            return None;
+        }
         Some((r.stand_in.clone(), r.live.folder()))
+    }
+
+    /// Whether the text of one of `paths` is still on its way.
+    pub(super) fn remote_opening(&self, paths: &[PathBuf]) -> bool {
+        self.remote_project
+            .as_ref()
+            .is_some_and(|r| paths.iter().any(|p| r.opening.contains(p)))
+    }
+
+    /// Whether the document at `path` is still on its way: a project served by a backend, this
+    /// computer's too, opens its files in the background. The view is notified when it is there or
+    /// could not be opened.
+    pub fn document_opening(&self, path: &Path) -> bool {
+        self.remote_opening(&[path.to_path_buf()])
+    }
+
+    /// Whether any document is still on its way.
+    pub(super) fn remote_opens_any(&self) -> bool {
+        self.remote_project
+            .as_ref()
+            .is_some_and(|r| !r.opening.is_empty())
     }
 
     pub(super) fn remote_rel(&self, path: &Path) -> Option<String> {
@@ -691,7 +736,7 @@ impl WorkbenchView {
         let view = self.ensure_remote(window, cx);
         view.update(cx, |v, cx| v.set_project_mode(true, recent, cx));
         self.show_remote = true;
-        window.focus(&view.read(cx).field_focus(cx));
+        window.focus(&view.read(cx).field_focus(cx), cx);
         cx.notify();
     }
 
@@ -859,8 +904,8 @@ impl WorkbenchView {
                     .ok()
             });
             let confirmed = match answer {
-                Ok(Some(prompt)) => matches!(prompt.await, Ok(0)),
-                _ => false,
+                Some(prompt) => matches!(prompt.await, Ok(0)),
+                None => false,
             };
             let outcome = if confirmed {
                 cx.background_executor()
@@ -918,11 +963,14 @@ impl WorkbenchView {
             && let Some(e) = self.editors.get(path).cloned()
         {
             let _ = d;
-            window.focus(&e.read(cx).focus());
+            window.focus(&e.read(cx).focus(), cx);
             return;
         }
         let live = r.live.clone();
         let host = live.host();
+        if let Some(r) = self.remote_project.as_mut() {
+            r.opening.insert(path.to_path_buf());
+        }
         let opening = format!("Opening {rel} on {host}…");
         self.status = Some(opening.clone());
         let task = cx
@@ -934,6 +982,9 @@ impl WorkbenchView {
             let opened = task.await;
             let _ = cx.update_window(handle, |_, window, cx| {
                 let _ = this.update(cx, |this, cx| {
+                    if let Some(r) = this.remote_project.as_mut() {
+                        r.opening.remove(&local);
+                    }
                     match opened {
                         Ok((_, text, _, sync)) => {
                             if let Some(r) = this.remote_project.as_mut() {
@@ -977,6 +1028,7 @@ impl WorkbenchView {
                                 Some(format!("Cannot open {rel} on {host}: {}", rpc_text(&e)));
                         }
                     }
+                    this.arrange_restored(window, cx);
                     cx.notify();
                 });
             });
@@ -1244,6 +1296,14 @@ impl WorkbenchView {
             return;
         };
         if let Some(states) = r.live.doc_states() {
+            let refused = states
+                .iter()
+                .find(|(id, s)| s.refused && !r.states.get(*id).is_some_and(|old| old.refused));
+            if let Some((doc, _)) = refused {
+                self.status = Some(format!(
+                    "{doc}: the host does not accept your edits. What you typed is only in this window; copy it to keep it"
+                ));
+            }
             r.states = states;
         }
         // Documents whose editor was closed are closed in the session too.
@@ -1608,6 +1668,11 @@ impl WorkbenchView {
             ConnState::Connected { .. } => p.success_text,
             ConnState::Reconnecting { .. } => p.accent,
             ConnState::Disconnected { .. } | ConnState::Closed => p.error_text,
+        };
+        let dot = if r.room.removed.is_some() {
+            p.error_text
+        } else {
+            dot
         };
         Some(
             div()
@@ -2036,7 +2101,7 @@ pub fn start_remote_open(
         .spawn(async move { open_link(spec, &wanted, opts, recovery, &extra) });
     cx.spawn(async move |cx| {
         let opened = task.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let result = match opened {
                 Ok(p) if stop.load(Ordering::SeqCst) => {
                     // Whatever was started on the host ends (behaviour 3).
@@ -2404,7 +2469,13 @@ impl WorkbenchView {
                     self.remote_refresh_services_ports(cx);
                 }
                 // Other people in the room (`SPEC-0323` v5 behaviour 30).
-                "room.joined" | "room.presence" | "room.left" => self.room_event(&method, &p, cx),
+                "room.joined" | "room.presence" | "room.left" => {
+                    self.room_event(&method, &p, cx);
+                    // What they shared went with them.
+                    if method == "room.left" {
+                        self.room_term_load(cx);
+                    }
+                }
                 // Someone changed the comments of a document (`SPEC-0323` v8 behaviour 58).
                 "room.comments_changed" => self.room_comments_event(&p, cx),
                 // A change of the room: an open Room History loads again (`SPEC-0323` v9
@@ -2412,8 +2483,12 @@ impl WorkbenchView {
                 "room.changed" => self.room_history_changed(),
                 // Another member's run started or ended (`SPEC-0323` v13 behaviour 75).
                 "room.run" => self.room_run_event(&p, cx),
+                // A paired device started a run or terminal (`SPEC-0376` behaviour 9b).
+                "run.device" | "term.device" => self.device_started(p.clone(), cx),
                 // Another member shares a debug session, or stopped (`SPEC-0323` v21).
                 "room.debug" => self.room_debug_event(&p, cx),
+                // Another member shares a terminal, or stopped (`SPEC-0323` v29 behaviour 114).
+                "room.term" => self.room_term_event(&p, cx),
                 // The host's workspace set changed (`SPEC-0364` v2 behaviour 24).
                 WORKSPACE_CHANGED => self.remote_load_workspaces(cx),
                 _ => {}
@@ -2445,6 +2520,8 @@ impl WorkbenchView {
                     for editor in this.views_of(&path) {
                         editor.update(cx, |e, cx| e.set_base(base.clone(), cx));
                     }
+                    // A new HEAD means new authors (SPEC-0292 v4 behaviour 7d).
+                    this.request_code_authors(&path, cx);
                 });
             })
             .detach();

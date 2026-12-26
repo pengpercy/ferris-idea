@@ -2077,6 +2077,7 @@ impl DebugView {
 
 impl Render for DebugView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_room_keys(window, cx);
         let p = Palette::current();
         let console_focused = self.console_input.read(cx).focus().is_focused(window);
         let paused = matches!(self.state, DebugState::Paused(_));
@@ -2312,7 +2313,7 @@ impl Render for DebugView {
                             .child(div().flex_none().text_color(c(p.ui_dim)).child(" = "))
                             .child(
                                 div()
-                                    .flex_shrink()
+                                    .flex_shrink_1()
                                     .min_w_0()
                                     .text_ellipsis()
                                     .font(mono.clone())
@@ -2633,7 +2634,7 @@ impl Render for DebugView {
                                                 .on_click(cx.listener(
                                                     move |this, _: &gpui::ClickEvent, window, cx| {
                                                         this.set_mark_color(k, cx);
-                                                        window.focus(&this.expression_focus(cx));
+                                                        window.focus(&this.expression_focus(cx), cx);
                                                     },
                                                 ))
                                         }))
@@ -2716,7 +2717,7 @@ impl Render for DebugView {
                                     )
                                     .child(
                                         div()
-                                            .flex_shrink()
+                                            .flex_shrink_1()
                                             .min_w_0()
                                             .text_ellipsis()
                                             .font(mono.clone())
@@ -2814,7 +2815,7 @@ impl Render for DebugView {
                                     .child(div().flex_none().text_color(c(p.ui_dim)).child(" = "))
                                     .child(
                                         div()
-                                            .flex_shrink()
+                                            .flex_shrink_1()
                                             .min_w_0()
                                             .text_ellipsis()
                                             .font(mono.clone())
@@ -2853,6 +2854,7 @@ impl Render for DebugView {
         div()
             .id("debug-panel")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_room_key))
             .size_full()
             .flex()
             .flex_col()

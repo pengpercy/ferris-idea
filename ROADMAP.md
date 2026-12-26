@@ -85,9 +85,9 @@ All **In progress**:
   the window part is open.
 - UI driver and semantic tree: one accessibility tree for screen readers and automation, locators
   by role and name, MCP tools `ui_*` and `ferris-idea drive`.
-- Accessibility: the project decided on 2026-11-26 to move to upstream GPUI to get a screen-reader
-  tree ([ADR-0019](docs/adr/0019-accessibility-path-for-gpui.md)). Until then the window does not
-  support screen readers.
+- Accessibility: the window is on upstream GPUI since v1.16.0 and screen readers get the parts that
+  describe themselves ([ADR-0019](docs/adr/0019-accessibility-path-for-gpui.md)). The editor's text,
+  the Commit window and other views are still to be described.
 - The open hand tests and the side-by-side comparisons of the rows that are not at stage 4.
 - Code health: split the two source files of about 30,000 lines each that most changes touch.
 
@@ -171,7 +171,8 @@ Plan: [REMOTE_AND_MOBILE.md](docs/architecture/REMOTE_AND_MOBILE.md). Network ru
 | Linux desktop window: the window self-test passed once on a virtual X display | In progress |
 | Linux release files (archives, AppImage, .deb) with build provenance from the public release workflow | In progress |
 | Package managers: Homebrew cask, AUR, Flathub | In progress |
-| Windows desktop window and Windows packages (Scoop, Chocolatey, winget) | Planned; there is no Windows build yet |
+| Windows desktop window: an unsigned preview for Windows 11 on x64 (ZIP, since v1.16.0), checked only in an Arm virtual machine that translates x64 | Experimental |
+| Signature, installer and packages for Windows (Scoop, Chocolatey, winget) | Planned |
 | Automatic updates | Planned |
 
 ## Not planned

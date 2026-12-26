@@ -379,6 +379,7 @@ impl WorkbenchView {
                     EditorEvent::AltClickBreakpoint(line) => {
                         this.alt_click_breakpoint(&path, *line, cx)
                     }
+                    EditorEvent::RoomUndo(redo) => this.room_undo(&path, *redo, cx),
                     EditorEvent::Edited(edits) => {
                         this.keep_preview(&path);
                         this.mirror(&path, Some(editor), edits, cx)
@@ -448,6 +449,7 @@ impl WorkbenchView {
             g.editors.insert(path.to_path_buf(), twin);
             g._events.insert(path.to_path_buf(), sub);
         }
+        self.room_changes_opened(path, cx);
     }
 
     /// Any view of `path`: the main group's first.
@@ -1230,6 +1232,12 @@ impl WorkbenchView {
         cx.notify();
     }
 
+    /// Whether `path` is the preview tab of the main group (`SPEC-0059` v9 behaviour 17).
+    pub fn tab_is_preview(&self, path: &Path) -> bool {
+        let at = self.tabs.paths().iter().position(|p| p == path);
+        at.is_some_and(|i| self.tabs.is_preview(i))
+    }
+
     /// Whether the main group's tab of `path` is pinned (checks).
     pub fn tab_pinned(&self, path: &Path) -> bool {
         self.tabs
@@ -1280,7 +1288,7 @@ impl WorkbenchView {
         self.tab_scrolls
             .borrow()
             .get(&gid)
-            .is_some_and(|s| f32::from(s.handle.max_offset().width) > 0.5)
+            .is_some_and(|s| f32::from(s.handle.max_offset().x) > 0.5)
     }
 
     /// How many closed files `ReopenClosedTab` can bring back.
@@ -1602,7 +1610,7 @@ impl WorkbenchView {
                 }
             },
         );
-        window.focus(&view.read(cx).focus());
+        window.focus(&view.read(cx).focus(), cx);
         self.context_menu = None;
         self.tab_list = Some(TabListPopup {
             view,
@@ -1697,11 +1705,11 @@ impl WorkbenchView {
                 this.focus_active(window, cx);
                 cx.notify();
             }))
-            .child(view);
+            .child(self.dialog(super::dialog_keys::Dialog::TabList, view, cx));
         Some(match popup.at {
             Some(at) => gpui::deferred(
                 gpui::anchored()
-                    .anchor(gpui::Corner::TopRight)
+                    .anchor(gpui::Anchor::TopRight)
                     .position(at)
                     .snap_to_window()
                     .child(body),
@@ -1778,7 +1786,8 @@ impl WorkbenchView {
     /// Writes the editor area to `.ferris-idea/editor-tabs.json` (not for a remote project, whose
     /// files live on the host).
     pub(super) fn save_editors(&self) {
-        if self.editors_restored && !self.files_elsewhere() {
+        // Half of the tabs is never written over all of them.
+        if self.editors_restored && self.restoring.is_none() && !self.files_elsewhere() {
             let _ = self.saved_editors().save(&self.root);
         }
     }
@@ -1805,12 +1814,12 @@ impl WorkbenchView {
                 cx,
             );
         }
-        if !self.tabs.paths().is_empty() {
+        // A file the window was opened with may still be on its way from the backend.
+        if !self.tabs.paths().is_empty() || self.remote_opens_any() {
             return;
         }
         let exists = |p: &Path| p.is_file();
         // Every document first opens in the main group (its language services live there).
-        let main = saved.groups.iter().find(|g| g.id == MAIN);
         let mut wanted: Vec<PathBuf> = Vec::new();
         for g in &saved.groups {
             for p in g.tabs.paths.iter().filter(|p| exists(p)) {
@@ -1825,6 +1834,30 @@ impl WorkbenchView {
         for p in &wanted {
             self.open(p, window, cx);
         }
+        self.restoring = Some((saved, wanted));
+        self.arrange_restored(window, cx);
+    }
+
+    /// Puts the remembered tabs in their order with their pins, groups and active tab, once the
+    /// texts of all of them are here: at once for files read from disk, after the backend's last
+    /// answer for its documents (`SPEC-0317` v27 detail 33).
+    pub(super) fn arrange_restored(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.restoring {
+            Some((_, wanted)) if !self.remote_opening(wanted) => {}
+            _ => return,
+        }
+        let Some((saved, wanted)) = self.restoring.take() else {
+            return;
+        };
+        // What the user opened meanwhile stays, in front.
+        let extra: Vec<PathBuf> = self
+            .tabs
+            .recent()
+            .into_iter()
+            .filter(|p| !wanted.contains(p))
+            .collect();
+        let exists = |p: &Path| p.is_file();
+        let main = saved.groups.iter().find(|g| g.id == MAIN);
         let opened: Vec<PathBuf> = self.editors.keys().cloned().collect();
         let in_main = |p: &Path| opened.iter().any(|o| o == p);
         self.tabs = main
@@ -1868,6 +1901,9 @@ impl WorkbenchView {
         } else {
             MAIN
         };
+        for p in extra.into_iter().rev() {
+            self.open(&p, window, cx);
+        }
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -2034,7 +2070,7 @@ impl WorkbenchView {
                 .relative()
                 .flex_none()
                 .when(settings.rows == TabRows::Squeeze, |d| {
-                    d.flex_shrink().min_w(px(48.)).overflow_hidden()
+                    d.flex_shrink_1().min_w(px(48.)).overflow_hidden()
                 });
             let tip = if settings.path_tooltip {
                 rel[i].clone()
@@ -2215,7 +2251,7 @@ impl WorkbenchView {
             )
             .collect();
         let overflow =
-            crate::tabs::overflows(&widths, bar) || f32::from(s.handle.max_offset().width) > 0.5;
+            crate::tabs::overflows(&widths, bar) || f32::from(s.handle.max_offset().x) > 0.5;
         let active_shown = active.and_then(|a| shown.iter().position(|&i| i == a));
         let key = (
             active.and_then(|a| paths.get(a).cloned()),
@@ -2506,8 +2542,8 @@ impl WorkbenchView {
                 let side = |el: gpui::AnyElement, share: f32| {
                     div()
                         .flex_basis(gpui::relative(share))
-                        .flex_grow()
-                        .flex_shrink()
+                        .flex_grow_1()
+                        .flex_shrink_1()
                         .min_w_0()
                         .min_h_0()
                         .flex()

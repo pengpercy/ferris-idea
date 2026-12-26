@@ -163,10 +163,11 @@ pub(crate) fn options_with_kex(kex: String) -> Vec<String> {
 
 /// `GIT_SSH_COMMAND` without any exception, for when no stand-in can be written: the system
 /// `ssh` with [`ssh_options`] and the direct route pinned (`ProxyCommand=none`; a jump host would
-/// otherwise be opened by OpenSSH without the shared options).
-pub(crate) fn strict_git_ssh_command() -> String {
-    std::iter::once("ssh".to_owned())
-        .chain(ssh_options("ssh"))
+/// otherwise be opened by OpenSSH without the shared options). `program` is the `ssh` that is both
+/// asked for its key exchanges and started.
+pub(crate) fn strict_git_ssh_command(program: &str) -> String {
+    std::iter::once(crate::ssh::quote(program))
+        .chain(ssh_options(program))
         .chain(["-o".to_owned(), "ProxyCommand=none".to_owned()])
         .collect::<Vec<_>>()
         .join(" ")
@@ -346,7 +347,7 @@ mod tests {
             check_client("/no/such/ssh"),
             Err(RemoteError::NoSsh(_))
         ));
-        let git = strict_git_ssh_command();
+        let git = strict_git_ssh_command("ssh");
         assert!(git.starts_with("ssh -o BatchMode=yes "), "{git}");
         assert!(git.contains("-o KexAlgorithms="), "{git}");
     }

@@ -58,6 +58,18 @@ pub trait ProjectLink: Send {
     /// Stops accepting devices and ends their sessions within a second, with `why` in the
     /// audit log (`SPEC-0376` behaviours 11, 12).
     fn stop_access(&mut self, _why: &str) {}
+    /// Shares this project with guests, let in one by one (`SPEC-0323` v29 behaviours 107, 108); only a
+    /// project served by a backend in this process can be. The person at the machine has asked for it.
+    fn share(
+        &mut self,
+        _access: crate::accept::Access,
+    ) -> Result<std::net::SocketAddr, crate::share::ShareError> {
+        Err(crate::share::ShareError::NotLocal(self.host()))
+    }
+    /// The sharing while it goes on; [`Self::stop_access`] ends it.
+    fn sharing(&self) -> Option<&crate::share::Sharing> {
+        None
+    }
     /// Ends the session; refuses while files are unsaved unless told to save or discard them.
     fn close(&mut self, unsaved: Unsaved) -> Result<Vec<String>, RemoteError>;
     /// State for agents and the status bar (never the resume token).
@@ -321,6 +333,8 @@ pub struct DocState {
     pub disk_changed: bool,
     /// A save waits for the connection.
     pub save_requested: bool,
+    /// The host refuses the edits: the typed text is in this window only.
+    pub refused: bool,
     /// The backend's revision the window knows.
     pub revision: u64,
     /// The replica's [`ferris_idea_session::RemoteDoc::stamp`].
@@ -885,6 +899,7 @@ impl LiveProject {
                             pending: d.pending(),
                             disk_changed: d.disk_changed,
                             save_requested: d.save_requested,
+                            refused: d.refused,
                             revision: d.server_rev,
                             stamp: d.stamp,
                         },

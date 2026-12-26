@@ -20955,7 +20955,8 @@ async fn spring_beans_and_reference_index_read_the_projects_own_sources() {
 /// SPEC-0063 v5 AK-6: `git_commit` with `amend` and `author`; `git_rollback` dry run and real run.
 #[tokio::test]
 async fn git_amend_and_rollback_tools() {
-    let (mut client, root) = connect().await;
+    // The amended commit was made in a terminal (SPEC-0053 v17).
+    let (mut client, root) = connect_with(&[ferris_idea_core::Grant::VcsHistory]).await;
     if !git_in(&root, &["init", "-q", "-b", "main"]) {
         return skip("git");
     }

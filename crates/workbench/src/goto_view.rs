@@ -12,6 +12,7 @@ use crate::EditorView;
 use crate::goto_model::{RecentFiles, parse_line_column};
 use crate::icon_images::icon;
 use crate::palette::Palette;
+use crate::semantics::Effect;
 use crate::workbench_view::c;
 
 /// What the popup asks the workbench to do.
@@ -432,6 +433,17 @@ impl GotoView {
                     cx.emit(GotoEvent::Signature(list));
                 }
             }
+        }
+    }
+
+    /// What Enter does, for the UI driver (`SPEC-0319` v15 behaviour 56f).
+    pub fn enter_effect(&self) -> Effect {
+        match self.mode {
+            Mode::Commands(..) => Effect::Run,
+            Mode::Rename(..) | Mode::Move(..) | Mode::Signature(..) => Effect::Write,
+            // A tool window of the left column can start a program (the Terminal).
+            Mode::Recent(..) if self.in_tools => Effect::Run,
+            Mode::Line(_) | Mode::Recent(..) | Mode::Locations(_) => Effect::None,
         }
     }
 

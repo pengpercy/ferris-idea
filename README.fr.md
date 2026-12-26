@@ -717,8 +717,8 @@ maintenabilité ni l'absence de défauts. Pour en savoir plus :
 
 **Côté Rust :**
 
-- Édition 2024, chaîne d'outils stable, Rust 1.89 ou plus récent ; 34 crates dans l'espace de travail.
-- La fenêtre utilise GPUI 0.2.2. L'intelligence de langage passe par LSP, le débogage par DAP, les
+- Édition 2024, chaîne d'outils stable, Rust 1.100 ou plus récent ; 34 crates dans l'espace de travail.
+- La fenêtre utilise GPUI 0.3.0. L'intelligence de langage passe par LSP, le débogage par DAP, les
   agents par MCP.
 - `unsafe` est interdit par un lint de l'espace de travail dans 31 des 34 crates. Les exceptions sont
   `crates/mobile` (liaisons UniFFI générées), la crate binaire `crates/app`, qui n'applique pas les
@@ -909,7 +909,7 @@ d'exécution, voir la remarque sous le tableau des points d'entrée dans la mêm
 <a id="build-from-source"></a>
 ## Compiler depuis les sources
 
-Prérequis : `git`, et la chaîne d'outils Rust stable avec `rustfmt` et `clippy`, Rust 1.89 ou plus
+Prérequis : `git`, et la chaîne d'outils Rust stable avec `rustfmt` et `clippy`, Rust 1.100 ou plus
 récent, installée avec [rustup](https://rustup.rs). Le fichier `rust-toolchain.toml` du dépôt cloné
 nomme cette chaîne d'outils ; `rustup toolchain install` dans le dépôt cloné l'installe ou la met à
 jour. Sous macOS, les outils en ligne de commande Xcode (`xcode-select --install`). Sous Linux (noms de

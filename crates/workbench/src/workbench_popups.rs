@@ -6,6 +6,7 @@
 use gpui::{Context, Div, Entity, FocusHandle, Window, div, prelude::*};
 
 use super::WorkbenchView;
+use crate::semantics::Annotated;
 
 /// A popup that closes without a choice on a click outside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +168,7 @@ impl WorkbenchView {
     ) -> Div {
         div()
             .occlude()
+            .when_some(self.popup_semantics(popup, cx), |d, keys| d.semantics(keys))
             .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
                 if this.close_popup(popup) {
                     this.refocus_after_popup(window, cx);

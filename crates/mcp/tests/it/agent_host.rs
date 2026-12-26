@@ -1341,7 +1341,8 @@ async fn v11_a_device_answers_the_request_it_saw() {
     if !hostable() {
         return;
     }
-    let (mut client, root) = connect_exact(&[Grant::Agents], |s, _| s).await;
+    let peer = "device:ab12:phone";
+    let (mut client, root) = connect_exact(&[Grant::Agents], |s, _| s.for_peer(peer)).await;
     configure(&root);
     let started = json_text(
         &client
@@ -1370,7 +1371,6 @@ async fn v11_a_device_answers_the_request_it_saw() {
     permissions.allow.insert(Grant::Agents);
     let ws = ferris_idea_core::Workspace::open(&root).unwrap();
     let server = ferris_idea_mcp::IdeServer::with_permissions(ws, permissions);
-    let peer = "device:ab12:phone";
     let wrong = server
         .answer_for_device(peer, &id, number, "0", true)
         .await

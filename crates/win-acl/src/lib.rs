@@ -12,8 +12,14 @@
 //! [`Job`] groups a started process with every process it starts, so they stop together (the
 //! counterpart of a Unix process group, ADR-0036 phase W2, decision E1 of 2026-12-03).
 //!
+//! [`PipeListener`] and [`connect`] are the private local channel (ADR-0036 rule 3.3): a named pipe
+//! with that same list, and a check of the user at both ends.
+//!
+//! [`admin_only_program`] finds a program of the system that only administrators can change, in a
+//! [`SystemFolder`] that Windows itself names (`SPEC-0353` v13 behaviour 12h).
+//!
 //! This is the only crate of the workspace that may contain `unsafe` code, and only in the modules
-//! with the Win32 calls (`sys`, `job`); every block there states why it is sound. On other systems the
+//! with the Win32 calls (`sys`, `job`, `pipe`, `family`, `program`); every block there states why it is sound. On other systems the
 //! crate is empty: callers use the Unix modes there (`ferris_idea_core::private_fs`).
 
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -31,6 +37,30 @@ mod job;
 
 #[cfg(windows)]
 pub use job::Job;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod pipe;
+
+#[cfg(windows)]
+pub use pipe::{PipeListener, PipeStream, connect};
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod family;
+
+#[cfg(windows)]
+pub use family::Family;
+
+#[cfg(any(windows, test))]
+mod admin_rights;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod program;
+
+#[cfg(windows)]
+pub use program::{SystemFolder, admin_only_program};
 
 /// Creates `path` and every missing folder above it with [`create_private_dir`]; an existing
 /// `path` is made owner-only with [`restrict_to_owner`] (as `chmod 700` after `mkdir -p` on Unix).

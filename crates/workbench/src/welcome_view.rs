@@ -70,9 +70,9 @@ pub fn show(cx: &mut App) {
         }),
         window_min_size: Some(size(px(MIN_SIZE.0), px(MIN_SIZE.1))),
         app_id: Some(ferris_idea_ui::brand::APP_ID.to_owned()),
-        ..Default::default()
+        ..ferris_idea_ui::window_defaults()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    let opened = cx.open_window_sync(options, |window, cx| {
         crate::x11_wake::until_first_frame(window);
         window.set_window_title(&t!("welcome-title"));
         crate::appearance::watch_os_appearance(window);
@@ -82,13 +82,32 @@ pub fn show(cx: &mut App) {
             true
         });
         let view = cx.new(WelcomeView::new);
-        window.focus(&view.read(cx).focus.clone());
+        window.focus(&view.read(cx).focus.clone(), cx);
         view
     });
     match opened {
         Ok(handle) => cx.set_global(WelcomeWindow(Some(handle))),
         Err(e) => eprintln!("error: the Welcome window could not open: {e}"),
     }
+}
+
+/// Shows the Welcome window saying that `path` could not be opened and why, for a start whose
+/// project did not open (`SPEC-0317` v27 detail 32). Whether the window is there.
+pub fn show_not_opened(path: &Path, error: &str, cx: &mut App) -> bool {
+    show(cx);
+    let note = t!(
+        "welcome-note-cannot-open",
+        path = path.display().to_string(),
+        error = error.to_owned()
+    );
+    welcome_window(cx).is_some_and(|handle| {
+        handle
+            .update(cx, |view, _, cx| {
+                view.note = Some(note);
+                cx.notify();
+            })
+            .is_ok()
+    })
 }
 
 /// Closes the Welcome window if it is open: a project window opened (behaviour 4).
@@ -191,6 +210,8 @@ impl WelcomeView {
             _import_events: None,
         };
         view.reload(cx);
+        // What somebody else changes in the settings file (SPEC-0129 v10 behaviour 13).
+        crate::settings_outside::watch(|this: &mut Self, note, _| this.note = Some(note), cx);
         view
     }
 
@@ -429,7 +450,7 @@ impl WelcomeView {
             }
             ProjectsEvent::Close => {
                 self.form = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             ProjectsEvent::Browse | ProjectsEvent::Open(_) | ProjectsEvent::RemoteDevelopment => {}
         }
@@ -509,7 +530,7 @@ impl WelcomeView {
         let dir = self.plugins_dir.clone();
         let view = cx.new(|cx| SettingsView::with_plugins_dir(page, extra, dir, cx));
         self._settings_events = Some(cx.subscribe_in(&view, window, Self::on_settings));
-        window.focus(&view.read(cx).focus());
+        window.focus(&view.read(cx).focus(), cx);
         self.gear = None;
         self.settings = Some(view);
         cx.notify();
@@ -543,7 +564,7 @@ impl WelcomeView {
             SettingsEvent::SearchActions(_) => {}
             SettingsEvent::Close => {
                 self.settings = None;
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
             SettingsEvent::RunInTerminal(_)
             | SettingsEvent::TypeInTerminal(_)
@@ -573,7 +594,7 @@ impl WelcomeView {
         cx.spawn(async move |_, cx| {
             if let Ok(Ok(Some(paths))) = chosen.await
                 && let Some(path) = paths.into_iter().next()
-                && let Some(window) = cx.update(|cx| welcome_window(cx)).ok().flatten()
+                && let Some(window) = cx.update(|cx| welcome_window(cx))
             {
                 let _ = window.update(cx, |_, window, cx| {
                     let _ = handle.update(cx, |this, cx| this.preview_import(&path, window, cx));
@@ -604,7 +625,7 @@ impl WelcomeView {
         }
         let view = cx.new(|cx| ImportPreview::new(preview, cx));
         self._import_events = Some(cx.subscribe_in(&view, window, Self::on_import));
-        window.focus(&view.read(cx).focus());
+        window.focus(&view.read(cx).focus(), cx);
         self.import = Some(view);
         cx.notify();
     }
@@ -630,7 +651,7 @@ impl WelcomeView {
                         Ok(written) => {
                             crate::keymaps::load(cx);
                             crate::appearance::apply_saved_theme(cx);
-                            crate::appearance::apply_saved_settings(cx);
+                            crate::settings_outside::take_import(cx);
                             cx.refresh_windows();
                             t!(
                                 "welcome-note-imported",
@@ -647,7 +668,7 @@ impl WelcomeView {
             }
         }
         self.import = None;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
@@ -727,6 +748,14 @@ impl WelcomeView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The keys belong to Settings while it is open (SPEC-0388 behaviour 1a).
+        if let Some(view) = self.settings.clone()
+            && !view.read(cx).focus().contains_focused(window, cx)
+        {
+            view.update(cx, |v, cx| v.take_key(event, window, cx));
+            cx.stop_propagation();
+            return;
+        }
         // Keys of the form, the Settings dialog and the preview stay theirs.
         if !self.focus.is_focused(window) {
             return;
@@ -985,7 +1014,7 @@ impl WelcomeView {
                     })
                     .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                         this.set_section(section, cx);
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                     })),
             );
         }
@@ -1043,7 +1072,7 @@ impl WelcomeView {
                                     Some(_) => None,
                                     None => Some(0),
                                 };
-                                window.focus(&this.focus);
+                                window.focus(&this.focus, cx);
                                 cx.notify();
                             })),
                     )
@@ -1080,7 +1109,7 @@ impl WelcomeView {
                     .when(!self.query.is_empty(), |d| d.child(self.query.clone())),
             )
             .on_click(cx.listener(|this, _: &gpui::ClickEvent, window, cx| {
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 cx.notify();
             }));
         let actions = div()
@@ -1242,7 +1271,7 @@ impl WelcomeView {
                             })),
                     )
                     .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
-                        window.focus(&this.focus);
+                        window.focus(&this.focus, cx);
                         this.open_shown(n, cx)
                     })),
             );
@@ -1483,12 +1512,13 @@ impl WelcomeView {
 
 impl Render for WelcomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::semantics::begin_frame(window);
         let p = Palette::current();
         // The row's path gets what the column, the padding, the initials and the Remove button
         // leave of the window's width (SPEC-0355 v4 behaviour 24).
         self.path_width = (f32::from(window.viewport_size().width) - PATH_CHROME).max(80.);
         if std::mem::take(&mut self.refocus) {
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         let title = t!("welcome-title");
         if title != self.shown_title {
@@ -1515,16 +1545,14 @@ impl Render for WelcomeView {
             .child(self.render_column(cx))
             .child(div().flex_1().min_w_0().h_full().child(content))
             .when_some(self.settings.clone(), |d, dialog| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(px(crate::settings_view::dialog_top()))
-                        .left_0()
-                        .right_0()
-                        .flex()
-                        .justify_center()
-                        .child(dialog),
-                )
+                let focus = dialog.read(cx).focus();
+                let top = crate::settings_view::dialog_top();
+                d.child(crate::modal_layer::modal_layer(
+                    "settings-layer",
+                    top,
+                    &focus,
+                    dialog,
+                ))
             })
             .when_some(self.import.clone(), |d, preview| {
                 d.child(
@@ -1538,5 +1566,7 @@ impl Render for WelcomeView {
                         .child(preview),
                 )
             })
+            // Last: the frame's semantic tree is complete when this paints.
+            .children(crate::semantics::frame_end(false))
     }
 }

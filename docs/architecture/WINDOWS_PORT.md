@@ -185,6 +185,14 @@ been opened on Windows yet.
   invisible console and ends, so no console window stays open behind the IDE. Ctrl+C, Ctrl+Break, a
   closed console and a shutdown take the normal quit path (SPEC-0262 behaviour 3).
 
+### The window opens (2026-12-25)
+
+In the Windows 11 Arm64 virtual machine, which translates x64: the release build for
+`x86_64-pc-windows-msvc`, the ZIP of `scripts/release-windows.ps1` and the start of its window
+(816 x 689, painted, closed as a user would) succeeded on `main` at `1766b823d`, the build of the
+whole workspace too, and the tests of `win-acl` and `vault` passed. Not run: the other tests of the
+workspace, and anything on an x64 PC. The sections above describe earlier states.
+
 ## Inventory by area
 
 ### 1. Build, toolchain and C dependencies — size M

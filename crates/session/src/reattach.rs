@@ -88,6 +88,30 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     ))
 }
 
+/// Refused: without POSIX modes the file cannot be made private yet.
+#[cfg(not(unix))]
+pub fn lock_private(path: &Path) -> std::io::Result<std::fs::File> {
+    let _ = path;
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        NOT_PRIVATE,
+    ))
+}
+
+/// Opens the lock file `path` with mode 0600, made when missing; it is locked until the answered
+/// file is dropped.
+#[cfg(unix)]
+pub fn lock_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    f.lock()?;
+    Ok(f)
+}
+
 /// Writes `bytes` to `path` with mode 0600 through a temporary file and a rename (`SPEC-0262`).
 #[cfg(unix)]
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -154,52 +178,39 @@ pub fn peer_uid(stream: &std::os::unix::net::UnixStream) -> std::io::Result<u32>
     }
 }
 
-/// Connects standard input and output to the socket of session `id` (`ferris-idea serve --attach`);
-/// returns when either side ends. Nothing but the bytes passes; the token travels inside.
+/// The id that names the listener of a workspace's backend instead of a waiting session: each
+/// connection to it is a new session (`SPEC-0386` behaviour 58).
+pub const WORKSPACE: &str = "workspace";
+
+/// Connects standard input and output to the socket of session `id` (`ferris-idea serve --attach`)
+/// or to [`WORKSPACE`]; returns when either side ends, and then the process ends. Nothing but the bytes passes; the token travels inside.
 #[cfg(unix)]
 pub fn bridge_stdio(dir: &Path, id: &str) -> std::io::Result<()> {
     use std::io::{Read, Write};
-    if !id.chars().all(|c| c.is_ascii_hexdigit()) || id.is_empty() {
+    let known = id == WORKSPACE || (!id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()));
+    if !known {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "not a session id",
         ));
     }
-    let stream = std::os::unix::net::UnixStream::connect(socket_path(dir, id))?;
-    let mut from_socket = stream.try_clone()?;
-    let mut to_socket = stream.try_clone()?;
-    let out = std::thread::spawn(move || {
-        let mut stdout = std::io::stdout().lock();
+    fn copy(from: &mut impl Read, to: &mut impl Write) {
         let mut buf = [0u8; 64 << 10];
-        loop {
-            match from_socket.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if stdout
-                        .write_all(&buf[..n])
-                        .and_then(|()| stdout.flush())
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    let mut stdin = std::io::stdin().lock();
-    let mut buf = [0u8; 64 << 10];
-    loop {
-        match stdin.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if to_socket.write_all(&buf[..n]).is_err() {
-                    break;
-                }
+        while let Ok(n @ 1..) = from.read(&mut buf) {
+            if to.write_all(&buf[..n]).and_then(|()| to.flush()).is_err() {
+                break;
             }
         }
     }
-    let _ = stream.shutdown(std::net::Shutdown::Both);
-    let _ = out.join();
+    let mut from_socket = std::os::unix::net::UnixStream::connect(socket_path(dir, id))?;
+    let mut to_socket = from_socket.try_clone()?;
+    // Standard input cannot be interrupted, so it has the thread that is left behind when the
+    // socket ends first; when it ends itself, the socket is closed and the loop below ends.
+    std::thread::spawn(move || {
+        copy(&mut std::io::stdin().lock(), &mut to_socket);
+        let _ = to_socket.shutdown(std::net::Shutdown::Both);
+    });
+    copy(&mut from_socket, &mut std::io::stdout().lock());
     Ok(())
 }
 

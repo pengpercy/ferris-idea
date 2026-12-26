@@ -45,7 +45,7 @@ impl Render for Behind {
                 clicks.set(clicks.get() + 1)
             })
             .child(div().size_full().track_focus(&self.other))
-            .children(semantics::frame_end())
+            .children(semantics::frame_end(false))
     }
 }
 
@@ -59,7 +59,7 @@ fn window(cx: &mut TestAppContext) -> (Entity<Behind>, &'static mut VisualTestCo
             keys: Rc::default(),
             clicks: Rc::default(),
         };
-        window.focus(&behind.main);
+        window.focus(&behind.main, cx);
         behind
     });
     let view = handle.root(cx).unwrap();
@@ -129,10 +129,11 @@ fn trust(opening: bool) -> Vec<PromptButton> {
     trust_model::prompt_buttons(&trust_model::answers(root, opening))
 }
 
-fn key_held(key: &str, cx: &mut VisualTestContext) {
+fn key_held(key: &'static str, cx: &mut VisualTestContext) {
     cx.simulate_event(KeyDownEvent {
         keystroke: Keystroke::parse(key).unwrap(),
         is_held: true,
+        prefer_character_input: false,
     });
 }
 
@@ -290,7 +291,7 @@ fn the_focus_stays_in_the_question_and_goes_where_it_was_asked_for_after_it(
     let (view, cx) = window(cx);
     let (main, other) = view.read_with(cx, |b, _| (b.main.clone(), b.other.clone()));
     let answer = ask(&delete(), cx);
-    cx.update(|window, _| window.focus(&other));
+    cx.update(|window, cx| window.focus(&other, cx));
     cx.run_until_parked();
     assert!(
         !cx.update(|window, _| other.is_focused(window) || main.is_focused(window)),

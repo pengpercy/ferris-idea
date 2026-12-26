@@ -260,7 +260,7 @@ fn save_locations(file: &Path, list: &[TrustedLocation]) -> Result<(), String> {
 
 /// The lock a change of `file` reads, changes and writes it under, so that a trust taken away in
 /// another process does not come back with this one's list.
-fn locked(file: &Path) -> Result<std::fs::File, String> {
+fn locked(file: &Path) -> Result<crate::file_lock::Held, String> {
     if let Some(dir) = file.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }

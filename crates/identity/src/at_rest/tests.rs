@@ -116,7 +116,7 @@ fn rotation_rewraps_every_file_and_deletes_the_old_key() {
     std::fs::write(dir.path().join("notes.txt"), b"not ours").unwrap();
     let body_before = split(&std::fs::read(&b).unwrap()).unwrap().1.to_vec();
 
-    assert_eq!(rotate(&keys, dir.path()).unwrap(), 2);
+    assert_eq!(rotate(&keys, dir.path(), &[]).unwrap(), 2);
     assert!(!provider.items().contains(&"kek-1".to_string()));
     assert!(provider.items().contains(&"kek-2".to_string()));
     assert!(!dir.path().join(JOURNAL).exists());
@@ -159,7 +159,7 @@ fn a_rotation_cut_short_is_finished_by_the_next_call() {
         );
     }
 
-    assert_eq!(rotate(&keys, dir.path()).unwrap(), 2);
+    assert_eq!(rotate(&keys, dir.path(), &[]).unwrap(), 2);
     assert!(!provider.items().contains(&"kek-1".to_string()));
     for f in &files {
         assert_eq!(split(&std::fs::read(f).unwrap()).unwrap().0.kek, 2);
@@ -247,19 +247,19 @@ fn a_kek_is_rotated_when_it_is_ninety_days_old() {
     let file = dir.path().join("people.bin");
     write(&keys, &file, "people", true, b"kept").unwrap();
     let start = 1_000 * DAY;
-    let none = maintain(&keys, dir.path(), start).unwrap();
+    let none = maintain(&keys, dir.path(), &[], start).unwrap();
     assert_eq!((none.version, none.rotated, none.rewrapped), (1, false, 0));
     assert!(
-        !maintain(&keys, dir.path(), start + 89 * DAY)
+        !maintain(&keys, dir.path(), &[], start + 89 * DAY)
             .unwrap()
             .rotated
     );
-    let due = maintain(&keys, dir.path(), start + 90 * DAY).unwrap();
+    let due = maintain(&keys, dir.path(), &[], start + 90 * DAY).unwrap();
     assert_eq!((due.version, due.rotated), (2, true));
     assert!(keys.kek(1).is_err(), "the old KEK is gone");
     assert_eq!(split(&std::fs::read(&file).unwrap()).unwrap().0.kek, 2);
     assert!(
-        !maintain(&keys, dir.path(), start + 91 * DAY)
+        !maintain(&keys, dir.path(), &[], start + 91 * DAY)
             .unwrap()
             .rotated
     );
@@ -277,15 +277,15 @@ fn a_supplied_key_is_waited_for_and_then_taken_up() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("people.bin");
     write(&keys, &file, "people", true, b"kept").unwrap();
-    maintain(&keys, dir.path(), 0).unwrap();
-    let waiting = maintain(&keys, dir.path(), 100 * DAY).unwrap();
+    maintain(&keys, dir.path(), &[], 0).unwrap();
+    let waiting = maintain(&keys, dir.path(), &[], 100 * DAY).unwrap();
     assert!(waiting.waiting_for_key && !waiting.rotated, "{waiting:?}");
-    let err = rotate(&keys, dir.path()).unwrap_err().to_string();
+    let err = rotate(&keys, dir.path(), &[]).unwrap_err().to_string();
     assert!(err.contains("administrator"), "{err}");
 
     provider.put("kek-2", &[7; 32]).unwrap();
     provider.put("kek-current", b"2").unwrap();
-    let taken = maintain(&keys, dir.path(), 100 * DAY).unwrap();
+    let taken = maintain(&keys, dir.path(), &[], 100 * DAY).unwrap();
     assert_eq!(
         (taken.version, taken.rewrapped, taken.waiting_for_key),
         (2, 1, false)
@@ -305,7 +305,7 @@ fn a_rekey_replaces_every_data_key() {
     write(&keys, &a, "people", true, b"one").unwrap();
     write(&keys, &b, "audit-key", false, b"two").unwrap();
     let before = [std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()];
-    assert_eq!(rekey(&keys, dir.path()).unwrap(), 2);
+    assert_eq!(rekey(&keys, dir.path(), &[]).unwrap(), 2);
     for (path, old) in [&a, &b].into_iter().zip(before) {
         let new = std::fs::read(path).unwrap();
         let (h_old, h_new) = (split(&old).unwrap().0, split(&new).unwrap().0);

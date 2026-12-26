@@ -217,7 +217,7 @@ pub fn window_options(title: &str, cx: &App) -> WindowOptions {
         }),
         // Linux desktops find the icon through `ferris-idea.desktop` (SPEC-0060 v6 behaviour 12).
         app_id: Some(ferris_idea_ui::brand::APP_ID.to_owned()),
-        ..Default::default()
+        ..ferris_idea_ui::window_defaults()
     }
 }
 
@@ -249,6 +249,27 @@ pub fn open_project(path: &Path, cx: &mut App) -> Result<bool, String> {
     crate::workbench_view::open_local_in_process(&root, file.as_deref(), cx)
 }
 
+/// Opens the first window of a start on the folder `root` and `file` in it: the in-process window
+/// every other way opens (`SPEC-0317` v27 detail 31), which asks at once whether to trust an
+/// untrusted project (`SPEC-0278` behaviour 1). Returns the window; an error opened none.
+pub fn open_first_project(
+    root: &Path,
+    file: Option<&Path>,
+    cx: &mut App,
+) -> Result<AnyWindowHandle, String> {
+    crate::workbench_view::open_local_in_process(root, file, cx)?;
+    let handle = project_window(root, cx).ok_or("the project window is not registered")?;
+    let bench = handle
+        .downcast::<WorkbenchView>()
+        .ok_or("the window is no project window")?;
+    bench
+        .update(cx, |_, window, cx| {
+            cx.defer_in(window, |b, window, cx| b.ask_trust(true, window, cx));
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(handle)
+}
+
 /// Opens the folder `root` in a window that keeps its files in its own editors, without a
 /// backend, and then `file` in it; registers the window as `root`'s. Nothing of the product
 /// opens such a window any more (`SPEC-0317` v17 detail 16): tests compare the in-process window
@@ -259,13 +280,13 @@ pub fn open_local_window(root: &Path, file: Option<&Path>, cx: &mut App) -> Resu
     let options = window_options(&title, cx);
     let shown = root.clone();
     let handle = cx
-        .open_window(options, move |window, cx| {
+        .open_window_sync(options, move |window, cx| {
             crate::x11_wake::until_first_frame(window);
             window.set_window_title(&title);
             let bench = cx.new(|cx| WorkbenchView::new(&shown, cx));
             close_button_closes_the_project(&bench, window, cx);
             bench.update(cx, |b, cx| b.watch_window(window, cx));
-            window.focus(&bench.read(cx).start_focus(cx));
+            window.focus(&bench.read(cx).start_focus(cx), cx);
             crate::appearance::watch_os_appearance(window);
             // The file the path named, at once (SPEC-0094 v7 behaviour 19).
             if let Some(file) = &file {

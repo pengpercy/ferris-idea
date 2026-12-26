@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::action::{Action, KeyPress};
 use crate::error::{ErrorCode, UiError};
 use crate::tree::{Effect, Reserved, Tree, UiNode};
+use crate::{AxAction, Role};
 
 /// The right every external client needs (behaviour 34).
 pub const UI_RIGHT: &str = "ui";
@@ -488,6 +489,14 @@ pub fn acts_only_in_its_view(id: &str) -> bool {
     id == "Console.Execute"
 }
 
+/// Whether a keymap action writes only through an editor with the focus in it, so its effect says
+/// nothing about a key that goes to another view (`SPEC-0319` v15 behaviour 56g): Enter, which
+/// begins a new line in an editor, does a dialog's or a list's own thing elsewhere.
+pub fn acts_only_in_an_editor(id: &str) -> bool {
+    (id.starts_with("Editor") || matches!(id, "$Delete" | "$Cut"))
+        && effects_of_action(id).is_some_and(|e| e.contains(&Effect::Write))
+}
+
 /// One key of a `press` with the effects of its keymap actions and why it is reserved, if it is.
 pub type KeyFact = (KeyPress, Option<Vec<Effect>>, Option<Reserved>);
 
@@ -607,6 +616,40 @@ pub fn authorize(
         }
     }
     Ok(effects.into_iter().collect())
+}
+
+/// Checks a pointer action of an external client against the elements that receive it at the
+/// action point, each with its own effects and reservation (behaviour 35, UISEC-22): those
+/// painted after `target` that are not around it. With `chosen` a part known only by its test id
+/// counts as undeclared. Returns their effects.
+pub fn authorize_receivers(
+    actor: &Actor,
+    action: &Action,
+    tree: &Tree,
+    target: &UiNode,
+    (x, y): (f32, f32),
+    chosen: bool,
+    grants: &Grants,
+) -> Result<Vec<Effect>, UiError> {
+    let mut effects = Vec::new();
+    if !actor.is_external() || !action_needs_effects(action) {
+        return Ok(effects);
+    }
+    let at_point = tree
+        .iter()
+        .filter(|n| n.order > target.order)
+        .filter(|n| n.visible_bounds.is_some_and(|b| b.contains(x, y)))
+        .filter(|n| !tree.is_ancestor_or_self(n.id, target.id));
+    for n in at_point {
+        let acts = [AxAction::Click, AxAction::Focus, AxAction::Expand]
+            .into_iter()
+            .any(|a| n.node.supports_action(a));
+        let mark = n.role() == Role::GenericContainer && !n.bounds().same(&target.bounds());
+        if n.reserved.is_some() || n.effects.is_some() || acts || (chosen && mark) {
+            effects.extend(authorize(actor, action, Some(n), &[], grants)?);
+        }
+    }
+    Ok(effects)
 }
 
 /// What the client can do instead of a reserved action.

@@ -585,6 +585,16 @@ pub fn end_all_runs(grace: Duration) -> usize {
     count
 }
 
+/// Kills every process of the group the process `leader` was started to lead (`process_group(0)`),
+/// also when the leader itself has ended and left some behind. The number stays taken while the
+/// group has a member; a group without one gets nothing. Never the caller's own group or `init`'s.
+#[cfg(unix)]
+pub fn kill_process_group(leader: u32) {
+    if leader > 1 {
+        signal_group(leader, nix::sys::signal::Signal::SIGKILL);
+    }
+}
+
 #[cfg(unix)]
 fn signal_group(id: u32, signal: nix::sys::signal::Signal) {
     if let Ok(pid) = i32::try_from(id) {
@@ -650,13 +660,24 @@ impl RunHandle {
 /// Starts configuration `name` with its before-launch chain in the background (`SPEC-0087`
 /// behaviour 3).
 pub fn start_run(root: &Path, configs: &RunConfigs, name: &str) -> Result<RunHandle, String> {
-    start_run_on(root, configs, name, true)
+    start_run_on(root, configs, name, true, true)
 }
 
 /// [`start_run`] on the host of a remote project (`SPEC-0318`): "Open browser" opens nothing
 /// there and says so in the output.
 pub fn start_host_run(root: &Path, configs: &RunConfigs, name: &str) -> Result<RunHandle, String> {
-    start_run_on(root, configs, name, false)
+    start_run_on(root, configs, name, false, false)
+}
+
+/// [`start_run`] by the backend of a window for the person at this computer (`SPEC-0323` v29
+/// behaviour 111): "Open browser" opens here, but nobody can close the program's input, so it gets
+/// none.
+pub fn start_window_run(
+    root: &Path,
+    configs: &RunConfigs,
+    name: &str,
+) -> Result<RunHandle, String> {
+    start_run_on(root, configs, name, true, false)
 }
 
 fn start_run_on(
@@ -664,6 +685,7 @@ fn start_run_on(
     configs: &RunConfigs,
     name: &str,
     here: bool,
+    input: bool,
 ) -> Result<RunHandle, String> {
     crate::trust::require_trusted(root)?;
     if !configs.problems.is_empty() {
@@ -678,9 +700,9 @@ fn start_run_on(
     let instance = crate::run_tasks::register_instance(root, name, stop.clone());
     let root = root.to_path_buf();
     let flag = stop.clone();
-    // A run on this machine keeps its program's standard input open for `send_eof`; a run on
+    // A run the window starts itself keeps its program's standard input open for `send_eof`; a run on
     // the host of a remote project has nobody who could close it and gets none, as before.
-    let stdin: Option<StdinSlot> = here.then(|| Arc::new(Mutex::new(None)));
+    let stdin: Option<StdinSlot> = input.then(|| Arc::new(Mutex::new(None)));
     let slot = stdin.clone();
     std::thread::spawn(move || {
         // Listed as a running instance until the chain ended (v3 behaviour 10).

@@ -27,7 +27,7 @@ impl WorkbenchView {
                     cx.notify();
                 }),
             );
-        window.focus(&view.read(cx).focus());
+        window.focus(&view.read(cx).focus(), cx);
         self.usages = Some(view);
         cx.notify();
     }
@@ -348,7 +348,7 @@ impl WorkbenchView {
                 cx.notify();
             },
         ));
-        window.focus(&view.read(cx).focus());
+        window.focus(&view.read(cx).focus(), cx);
         self.rename_preview = Some(view);
         cx.notify();
     }
@@ -931,6 +931,7 @@ impl WorkbenchView {
     pub(super) fn follow_renamed_file(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         self.views_follow(from, to, cx);
         self.store_doc_follows(from, to, cx);
+        self.room_changes_follow(from, to, cx);
         if let Some(lines) = self.breakpoints.remove(from) {
             self.breakpoints.insert(to.to_path_buf(), lines);
         }
@@ -1545,7 +1546,7 @@ impl WorkbenchView {
                 cx.notify();
             },
         ));
-        window.focus(&view.read(cx).focus());
+        window.focus(&view.read(cx).focus(), cx);
         self.intentions = Some((view, at));
         // The list takes the place under the caret: the problem's text and documentation shown
         // there go, so nothing covers the list (SPEC-0076 v5 behaviour 9, OBS-0027 L12).

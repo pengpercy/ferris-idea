@@ -1,4 +1,4 @@
-//! The Win32 security calls. With `job.rs`, every `unsafe` block of the workspace's own code is
+//! The Win32 security calls. With `job.rs`, `pipe.rs`, `family.rs` and `program.rs`, every `unsafe` block of the workspace's own code is
 //! in this crate.
 
 use std::fs::File;
@@ -13,7 +13,7 @@ use windows_sys::Win32::Foundation::{
     ERROR_SUCCESS, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
+    GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE, SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_FLAGS, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
@@ -129,15 +129,57 @@ pub fn is_owner_only(path: &Path) -> io::Result<bool> {
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Ok(false);
     }
+    // SAFETY: the handle is open with READ_CONTROL while `file` lives.
+    unsafe { handle_is_owner_only(file.as_raw_handle() as HANDLE, SE_FILE_OBJECT) }
+}
+
+/// [`is_owner_only`] for an open pipe.
+#[cfg(test)]
+pub(crate) fn pipe_is_owner_only(pipe: HANDLE) -> io::Result<bool> {
+    // SAFETY: the callers in `pipe.rs` pass the handle of a pipe they own.
+    unsafe { handle_is_owner_only(pipe, SE_KERNEL_OBJECT) }
+}
+
+/// Whether the open pipe `pipe` belongs to `user`.
+pub(crate) fn pipe_owner_is(pipe: HANDLE, user: &Sid) -> io::Result<bool> {
+    // SAFETY: the callers in `pipe.rs` pass the handle of a pipe they own.
+    let (_descriptor, owner, _) = unsafe { security_of(pipe, SE_KERNEL_OBJECT)? };
+    // SAFETY: `owner` is null or a valid SID inside `_descriptor`, which lives until the end.
+    Ok(!owner.is_null() && unsafe { EqualSid(owner, user.as_psid()) } != 0)
+}
+
+/// The checks of [`is_owner_only`] on an open handle.
+///
+/// # Safety
+///
+/// `handle` is open with READ_CONTROL during the call and of the kind `object`.
+unsafe fn handle_is_owner_only(handle: HANDLE, object: SE_OBJECT_TYPE) -> io::Result<bool> {
+    // SAFETY: as the caller guarantees.
+    let (descriptor, owner, dacl) = unsafe { security_of(handle, object)? };
+    let user = current_user()?;
+    // SAFETY: `owner` and `dacl` point into `descriptor`, which is freed only when it drops at the
+    // end of this function.
+    unsafe { owner_only(descriptor.0, owner, dacl, &user) }
+}
+
+/// The security descriptor of `handle`, and the owner and access list inside it.
+///
+/// # Safety
+///
+/// As for [`handle_is_owner_only`]. The pointers are valid while the descriptor lives.
+pub(crate) unsafe fn security_of(
+    handle: HANDLE,
+    object: SE_OBJECT_TYPE,
+) -> io::Result<(LocalDescriptor, PSID, *mut ACL)> {
     let mut owner: PSID = null_mut();
     let mut dacl: *mut ACL = null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    // SAFETY: the handle is open with READ_CONTROL while `file` lives; the out pointers are valid
-    // locals; group and SACL are not asked for, so their pointers may be null.
+    // SAFETY: the caller guarantees the handle; the out pointers are valid locals; group and SACL
+    // are not asked for, so their pointers may be null.
     let code = unsafe {
         GetSecurityInfo(
-            file.as_raw_handle() as HANDLE,
-            SE_FILE_OBJECT,
+            handle,
+            object,
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             &mut owner,
             null_mut(),
@@ -149,11 +191,7 @@ pub fn is_owner_only(path: &Path) -> io::Result<bool> {
     if code != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
-    let descriptor = LocalDescriptor(descriptor);
-    let user = current_user()?;
-    // SAFETY: `owner` and `dacl` point into `descriptor`, which `GetSecurityInfo` allocated and
-    // which is freed only when `descriptor` drops at the end of this function.
-    unsafe { owner_only(descriptor.0, owner, dacl, &user) }
+    Ok((LocalDescriptor(descriptor), owner, dacl))
 }
 
 /// The checks of [`is_owner_only`] on a security descriptor.
@@ -210,7 +248,7 @@ unsafe fn owner_only(
 }
 
 /// Opens `path` itself (a link is not followed; a folder can be opened) with `access` only.
-fn open_for_security(path: &Path, access: u32) -> io::Result<File> {
+pub(crate) fn open_for_security(path: &Path, access: u32) -> io::Result<File> {
     std::fs::OpenOptions::new()
         .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -219,7 +257,7 @@ fn open_for_security(path: &Path, access: u32) -> io::Result<File> {
 }
 
 /// `path` as a NUL-terminated wide string; a NUL inside it is refused.
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
     if name.contains(&0) {
         return Err(io::Error::new(
@@ -232,12 +270,25 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
 }
 
 /// A copy of a SID, in a buffer aligned for it.
-struct Sid {
+pub(crate) struct Sid {
     bytes: Vec<u32>,
     len: u32,
 }
 
 impl Sid {
+    /// Whether both name the same user.
+    pub(crate) fn is(&self, other: &Sid) -> bool {
+        // SAFETY: both are valid SIDs this crate copied.
+        unsafe { EqualSid(self.as_psid(), other.as_psid()) != 0 }
+    }
+
+    /// Its text form, `S-1-…`.
+    pub(crate) fn text(&self) -> io::Result<String> {
+        let bytes: Vec<u8> = self.bytes.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        crate::admin_rights::sid_text(&bytes[..self.len as usize])
+            .ok_or_else(|| io::Error::other("the system returned an invalid SID"))
+    }
+
     /// The SID for calls that take a `PSID`; none of the calls used here writes through it.
     fn as_psid(&self) -> PSID {
         self.bytes.as_ptr().cast_mut().cast()
@@ -248,7 +299,7 @@ impl Sid {
     /// # Safety
     ///
     /// `sid` points to a SID that stays valid during the call (it is checked for validity).
-    unsafe fn copy(sid: PSID) -> io::Result<Sid> {
+    pub(crate) unsafe fn copy(sid: PSID) -> io::Result<Sid> {
         // SAFETY: the caller guarantees `sid` points to readable SID memory.
         if unsafe { IsValidSid(sid) } == 0 {
             return Err(io::Error::other("the system returned an invalid SID"));
@@ -265,11 +316,16 @@ impl Sid {
 }
 
 /// The SID of the user this process runs as.
-fn current_user() -> io::Result<Sid> {
+pub(crate) fn current_user() -> io::Result<Sid> {
+    // SAFETY: returns a pseudo handle that needs no closing.
+    user_of_process(unsafe { GetCurrentProcess() })
+}
+
+/// The SID of the user the process `process` runs as (an open handle with the right to query it).
+pub(crate) fn user_of_process(process: HANDLE) -> io::Result<Sid> {
     let mut token: HANDLE = null_mut();
-    // SAFETY: `GetCurrentProcess` returns a pseudo handle that needs no closing; `token` is a
-    // valid out pointer.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    // SAFETY: the callers in this crate pass an open process handle; `token` is a valid out pointer.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `token` is the valid handle just opened, owned by nothing else; dropping it closes it.
@@ -310,10 +366,10 @@ fn current_user() -> io::Result<Sid> {
 }
 
 /// An access control list with one entry: full control for one SID.
-struct OwnerOnlyAcl(Vec<u32>);
+pub(crate) struct OwnerOnlyAcl(Vec<u32>);
 
 impl OwnerOnlyAcl {
-    fn new(user: &Sid, inherit: ACE_FLAGS) -> io::Result<Self> {
+    pub(crate) fn new(user: &Sid, inherit: ACE_FLAGS) -> io::Result<Self> {
         let size = size_of::<ACL>() + size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>()
             + user.len as usize;
         let mut buffer = vec![0u32; size.div_ceil(4)];
@@ -346,7 +402,7 @@ impl OwnerOnlyAcl {
 
 /// Fills `descriptor` with `user` as owner and `acl` as protected list, and returns attributes
 /// that point to it. `descriptor`, `user` and `acl` must outlive every use of the result.
-fn attributes(
+pub(crate) fn attributes(
     descriptor: &mut SECURITY_DESCRIPTOR,
     user: &Sid,
     acl: &OwnerOnlyAcl,
@@ -376,7 +432,7 @@ fn attributes(
 }
 
 /// A security descriptor allocated by the system, freed with `LocalFree`.
-struct LocalDescriptor(PSECURITY_DESCRIPTOR);
+pub(crate) struct LocalDescriptor(PSECURITY_DESCRIPTOR);
 
 impl Drop for LocalDescriptor {
     fn drop(&mut self) {

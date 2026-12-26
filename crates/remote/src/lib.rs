@@ -35,6 +35,7 @@ mod recent;
 pub mod room_link;
 pub mod room_paired;
 pub mod route;
+pub mod share;
 mod ssh;
 #[cfg(feature = "test-host")]
 mod test_host;
